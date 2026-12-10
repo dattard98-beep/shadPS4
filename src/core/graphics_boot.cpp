@@ -296,9 +296,12 @@ Choice PickAuto(const HardwareInfo& hw, std::vector<std::string>* reasons) {
         note("The game draws at 1080p; the picture is scaled to your screen");
     } else {
         c.resolution = "native";
-        c.upscaler = strong_gpu ? MtSettings::UpscalerFsr3 : MtSettings::UpscalerOff;
+        const int anti_aliasing =
+            hw.vendor_id == VendorNvidia ? MtSettings::UpscalerDlss : MtSettings::UpscalerFsr3;
+        c.upscaler = strong_gpu ? anti_aliasing : MtSettings::UpscalerOff;
         c.preset = MtSettings::NativeAA;
-        note(strong_gpu ? "The game draws at 1080p with FSR 3.1 as anti-aliasing"
+        note(strong_gpu ? fmt::format("The game draws at 1080p with {} as anti-aliasing",
+                                      UpscalerLabel(c.upscaler))
                         : "The game draws at its own 1080p");
     }
 
