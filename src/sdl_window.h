@@ -60,6 +60,8 @@ public:
         return height;
     }
 
+    bool IsMinimized() const;
+
     bool IsOpen() const {
         return is_open;
     }

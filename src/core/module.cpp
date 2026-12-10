@@ -14,6 +14,7 @@
 #include "common/string_util.h"
 #include "core/aerolib/aerolib.h"
 #include "core/cpu_patches.h"
+#include "core/godzilla/aspect.h"
 #include "core/godzilla/exact_math.h"
 #include "core/godzilla/label_wait.h"
 #include "core/godzilla/mirror_patch.h"
@@ -138,6 +139,19 @@ void Module::ApplyGodzillaMirrorPatch() {
                  "Godzilla: render thread sleeps while it waits for the GPU ({} of 4 "
                  "wait loops replaced)",
                  waits);
+        if (const float screen = Core::Godzilla::Aspect::ScreenAspect(); screen > 0.0f) {
+            const auto aspect = Core::Godzilla::Aspect::Apply(
+                code, phdr.p_filesz,
+                [this](u64 size) {
+                    return AllocateTrampolineMemory(reinterpret_cast<void*>(base_virtual_addr),
+                                                    size);
+                },
+                screen);
+            LOG_INFO(Core_Linker,
+                     "Godzilla: {:.3f} screen: {} camera aspects set, layout "
+                     "cameras {}",
+                     screen, aspect.cameras, aspect.layouts ? "widened" : "not found");
+        }
         const bool applied = Core::Godzilla::MirrorPatch::Apply(
             code, phdr.p_filesz,
             [this](u64 size) {

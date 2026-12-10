@@ -5,6 +5,7 @@
 
 #include "common/assert.h"
 #include "common/types.h"
+#include "video_core/amdgpu/mt_msaa.h"
 #include "video_core/amdgpu/tiling.h"
 
 namespace AmdGpu {
@@ -264,34 +265,22 @@ struct DepthBuffer {
         return u64(stencil_write_base) << 8;
     }
 
-    u32 NumSamples() const {
+    u32 GuestNumSamples() const {
         return 1u << z_info.num_samples; // spec doesn't say it is a log2
     }
 
+    u32 NumSamples() const {
+        return NoMsaa() ? 1 : GuestNumSamples();
+    }
+
     u32 NumBits() const {
-        switch (z_info.format) {
-        case ZFormat::Z32Float:
-            return 32;
-        case ZFormat::Z16:
-            return 16;
-        default:
-            return 0;
-        }
+        return z_info.format == ZFormat::Z32Float ? 32 : 16;
     }
 
     u32 GetDepthSliceSize() const {
-        if (z_info.format == ZFormat::Invalid) {
-            return 0;
-        }
+        ASSERT(z_info.format != ZFormat::Invalid);
         const auto bpe = NumBits() >> 3; // in bytes
-        return (depth_slice.tile_max + 1) * 64 * bpe * NumSamples();
-    }
-
-    u32 GetStencilSliceSize() const {
-        if (stencil_info.format == StencilFormat::Invalid) {
-            return 0;
-        }
-        return (depth_slice.tile_max + 1) * 64 * 1 * NumSamples();
+        return (depth_slice.tile_max + 1) * 64 * bpe * GuestNumSamples();
     }
 
     TileMode GetTileMode() const {

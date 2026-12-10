@@ -1,7 +1,30 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+#include "mt_env.h"
 #include "common/assert.h"
+#include "mt_toggles.h"
+#include "mt_settings.h"
+#include "mt_graphics.h"
+#include "mt_present_trace.h"
+#include "mt_vblank.h"
+#include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
 #include "core/debug_state.h"
@@ -12,9 +35,20 @@
 #include "imgui/renderer/imgui_core.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
+
+namespace Vulkan {
+extern std::atomic<u64> g_mt_compile_ns;
+extern std::atomic<u32> g_mt_compiles;
+extern std::atomic<u64> g_mt_capture_ns, g_mt_async_ns, g_mt_compile_wait_ns;
+extern std::atomic<u64> g_mt_snapshot_ns, g_mt_guest_wait_ns;
+extern std::atomic<u32> g_mt_pending_draws;
+} // namespace Vulkan
 
 namespace Libraries::VideoOut {
 
@@ -45,7 +79,45 @@ VideoOutDriver::VideoOutDriver(u32 width, u32 height) {
     main_port.resolution.full_height = height;
     main_port.resolution.pane_width = width;
     main_port.resolution.pane_height = height;
+    const char* separate = std::getenv("MT_PRESENT_THREAD");
+    separate_swap = !(separate && separate[0] == '0');
+    if (separate_swap) {
+        swap_thread = std::jthread([&](std::stop_token token) { SwapThread(token); });
+    }
     present_thread = std::jthread([&](std::stop_token token) { PresentThread(token); });
+}
+
+void VideoOutDriver::RunPresenter(std::function<void()> work, bool if_idle) {
+    if (!separate_swap) {
+        work();
+        return;
+    }
+    {
+        std::scoped_lock lock{swap_mutex};
+        if (if_idle && (swap_busy || !swap_queue.empty())) {
+            return; // a redraw of the last frame is pointless while frames are queued
+        }
+        swap_queue.push_back(std::move(work));
+    }
+    swap_cv.notify_one();
+}
+
+void VideoOutDriver::SwapThread(std::stop_token token) {
+    Common::SetCurrentThreadName("minustwo:Present");
+    while (true) {
+        std::function<void()> work;
+        {
+            std::unique_lock lock{swap_mutex};
+            swap_busy = false;
+            if (!swap_cv.wait(lock, token, [this] { return !swap_queue.empty(); })) {
+                return;
+            }
+            work = std::move(swap_queue.front());
+            swap_queue.pop_front();
+            swap_busy = true;
+        }
+        work();
+    }
 }
 
 VideoOutDriver::~VideoOutDriver() = default;
@@ -164,6 +236,7 @@ int VideoOutDriver::RegisterBuffers(VideoOutPort* port, s32 startIndex, void* co
             .address_left = address,
             .address_right = 0,
         };
+        Vulkan::FrameCapture::AddDisplayBuffer(address);
 
         // Reset flip label also when registering buffer
         port->buffer_labels[startIndex + i] = 0;
@@ -234,11 +307,267 @@ int VideoOutDriver::ChangeBufferAttribute(VideoOutPort* port, s32 attributeIndex
 }
 
 void VideoOutDriver::Flip(const Request& req) {
-    // Update HDR status before presenting.
-    presenter->SetHDR(req.port->is_hdr);
+    if (MtPresentTrace::Enabled()) {
+        std::printf("PresentTrace: flip %llu %.3f\n",
+                    static_cast<unsigned long long>(req.frame ? req.frame->trace_seq : 0),
+                    MtPresentTrace::NowMs());
+    }
+    // Update HDR status before presenting, then present the frame (minustwo: on the swap thread).
+    RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
+        presenter->SetHDR(hdr);
+        presenter->Present(frame);
+    });
+    Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
+                                                : 0);
 
-    // Present the frame.
-    presenter->Present(req.frame);
+    // minustwo: MT_FRAME_STATS=1 prints flip rate and frame time spread every 5 seconds.
+    static const bool frame_stats = MtEnv::Flag("MT_FRAME_STATS", false);
+    if (frame_stats) {
+        using Clock = std::chrono::steady_clock;
+        static Clock::time_point window_start = Clock::now(), last = window_start;
+        static u32 frames;
+        static double worst_ms;
+        const auto now = Clock::now();
+        const double frame_ms = std::chrono::duration<double, std::milli>(now - last).count();
+        worst_ms = std::max(worst_ms, frame_ms);
+        static std::vector<double> intervals;
+        intervals.push_back(frame_ms);
+        last = now;
+        // Stall diagnostics: what happened during a long frame.
+        static u64 last_gpu_ns, last_images, last_image_bytes, last_buffer_bytes;
+        static u64 last_t[6], last_minflt, last_sigf, last_pc, last_pp, last_rc, last_rp;
+        const u64 pc = MtStats::protect_calls.load(), pp = MtStats::protect_pages.load(),
+                  rc = MtStats::protect_revoke_calls.load(), rp = MtStats::protect_revoke_pages.load();
+        const u64 minflt = MtStats::gpu_minor_faults.load(), sigf = MtStats::gpu_signal_faults.load();
+        static u64 last_copy_cpu, last_copy_sys, last_copy_flt;
+        const u64 copy_cpu = MtStats::t_copy_cpu.load(), copy_sys = MtStats::copy_sys_us.load(),
+                  copy_flt = MtStats::copy_minflt.load();
+        static u64 last_proc_flt, last_copy_ns, last_copy_bytes, last_rf, last_trf, last_twf;
+        const u64 rf = MtStats::read_faults.load(), trf = MtStats::t_read_faults.load(),
+                  twf = MtStats::t_write_faults.load();
+        // minustwo: every frame over 40 ms (MT_STALL_MS) after the first, at most 10 per 5 s window.
+        static const double stall_ms = [] {
+            const char* value = std::getenv("MT_STALL_MS");
+            return value ? std::atof(value) : 40.0;
+        }();
+        static bool primed = false;
+        static u32 stalls_shown = 0;
+        const bool stall = primed && frame_ms > stall_ms && stalls_shown < 10;
+        stalls_shown += stall;
+        primed = true;
+        // Waits and work inside the long frame (window counters are reset every 5 s, so the
+        // previous values are reset with them).
+        static u64 last_wait[7];
+        const u64 wait_now[7] = {MtStats::t_readback_wait.load(), MtStats::tick_wait_ns.load(),
+                                 MtStats::sync_recording_ns.load(), MtStats::host_copies_wait_ns.load(),
+                                 u64(Vulkan::g_mt_compile_ns.load()), u64(Vulkan::g_mt_compiles.load()),
+                                 MtStats::t_gc.load()};
+        if (stall) {
+            std::printf("Stall: %.1f ms frame; waits: readback %.1f ms, GPU ticks %.1f ms, "
+                        "recorder %.1f ms, host copies %.1f ms; %llu compiles %.1f ms; GC %.1f ms\n",
+                        frame_ms, (wait_now[0] - last_wait[0]) / 1e6, (wait_now[1] - last_wait[1]) / 1e6,
+                        (wait_now[2] - last_wait[2]) / 1e6, (wait_now[3] - last_wait[3]) / 1e6,
+                        static_cast<unsigned long long>(wait_now[5] - last_wait[5]),
+                        (wait_now[4] - last_wait[4]) / 1e6, (wait_now[6] - last_wait[6]) / 1e6);
+        }
+        std::copy(std::begin(wait_now), std::end(wait_now), std::begin(last_wait));
+        if (stall) {
+            std::printf("       fault handlers: %llu read faults %.1f ms, write faults %.1f ms\n",
+                        static_cast<unsigned long long>(rf - last_rf), (trf - last_trf) / 1e6,
+                        (twf - last_twf) / 1e6);
+        }
+        last_rf = rf;
+        last_trf = trf;
+        last_twf = twf;
+        const u64 copy_ns = MtStats::t_copy.load(), copy_bytes = MtStats::copy_bytes.load();
+        u64 proc_flt = 0;
+#ifndef _WIN32
+        if (rusage usage{}; getrusage(RUSAGE_SELF, &usage) == 0) {
+            proc_flt = usage.ru_minflt;
+        }
+#endif
+        const u64 t_now[6] = {MtStats::t_resident.load(), MtStats::t_protect.load(),
+                              MtStats::t_image_create.load(), MtStats::t_refresh.load(),
+                              MtStats::t_staging.load(), MtStats::t_host_wait.load()};
+        static u64 last_draws, last_dispatches, last_subs, last_sys, last_user, last_invol, last_vol;
+        const u64 draws = MtStats::draws.load(), dispatches = MtStats::dispatches.load(),
+                  subs = MtStats::submissions.load(), sys_us = MtStats::gpu_sys_us.load(),
+                  user_us = MtStats::gpu_user_us.load(), invol = MtStats::gpu_invol_switches.load(),
+                  vol = MtStats::gpu_vol_switches.load();
+        u64 gpu_ns = 0;
+#ifdef _WIN32
+        // minustwo: Windows has no per-thread clock id; the thread's user + kernel time instead.
+        static HANDLE gpu_thread = nullptr;
+        if (!gpu_thread) {
+            if (const unsigned long id = MtStats::gpu_thread_id.load()) {
+                gpu_thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, id);
+            }
+        }
+        if (FILETIME created, exited, kernel, user;
+            gpu_thread && GetThreadTimes(gpu_thread, &created, &exited, &kernel, &user)) {
+            const auto ns = [](const FILETIME& t) {
+                return ((u64(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 100;
+            };
+            gpu_ns = ns(kernel) + ns(user);
+        }
+#elif defined(__APPLE__)
+        // minustwo (macOS): the GPU thread's user + system time, by its Mach thread port.
+        if (const auto thread = static_cast<mach_port_t>(MtStats::gpu_thread_id.load())) {
+            thread_basic_info_data_t info{};
+            mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(thread, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &count) ==
+                KERN_SUCCESS) {
+                gpu_ns = (u64(info.user_time.seconds + info.system_time.seconds) * 1000000ull +
+                          u64(info.user_time.microseconds + info.system_time.microseconds)) * 1000ull;
+            }
+        }
+#else
+        if (const int clock = MtStats::gpu_thread_clock.load(); clock != -1) {
+            timespec ts{};
+            clock_gettime(static_cast<clockid_t>(clock), &ts);
+            gpu_ns = u64(ts.tv_sec) * 1000000000ull + u64(ts.tv_nsec);
+        }
+#endif
+        const u64 images = MtStats::images_registered.load();
+        const u64 image_bytes = MtStats::image_upload_bytes.load();
+        const u64 buffer_bytes = MtStats::buffer_upload_bytes.load();
+        if (stall) {
+            std::printf("       GPU thread on CPU %.1f ms; %llu images registered, "
+                        "%.1f MB image uploads, %.1f MB buffer uploads\n",
+                        (gpu_ns - last_gpu_ns) / 1e6,
+                        static_cast<unsigned long long>(images - last_images),
+                        (image_bytes - last_image_bytes) / 1e6,
+                        (buffer_bytes - last_buffer_bytes) / 1e6);
+            std::printf("       %llu draws, %llu dispatches, %llu submissions; GPU thread user %.1f ms, "
+                        "kernel %.1f ms, %llu preempted, %llu waits\n",
+                        static_cast<unsigned long long>(draws - last_draws),
+                        static_cast<unsigned long long>(dispatches - last_dispatches),
+                        static_cast<unsigned long long>(subs - last_subs), (user_us - last_user) / 1e3,
+                        (sys_us - last_sys) / 1e3, static_cast<unsigned long long>(invol - last_invol),
+                        static_cast<unsigned long long>(vol - last_vol));
+        }
+        if (stall) {
+            std::printf("       ms in: resident %.1f, protect %.1f, image create %.1f, "
+                        "image refresh %.1f, staging %.1f, waiting for host copies %.1f\n",
+                        (t_now[0] - last_t[0]) / 1e6, (t_now[1] - last_t[1]) / 1e6,
+                        (t_now[2] - last_t[2]) / 1e6, (t_now[3] - last_t[3]) / 1e6,
+                        (t_now[4] - last_t[4]) / 1e6, (t_now[5] - last_t[5]) / 1e6);
+            std::printf("       GPU thread page faults %llu (process %llu), protection faults %llu; "
+                        "protect calls %llu (%llu pages), of which write-revoking %llu (%llu pages)\n",
+                        static_cast<unsigned long long>(minflt - last_minflt),
+                        static_cast<unsigned long long>(proc_flt - last_proc_flt),
+                        static_cast<unsigned long long>(sigf - last_sigf),
+                        static_cast<unsigned long long>(pc - last_pc),
+                        static_cast<unsigned long long>(pp - last_pp),
+                        static_cast<unsigned long long>(rc - last_rc),
+                        static_cast<unsigned long long>(rp - last_rp));
+        }
+        last_pc = pc;
+        last_pp = pp;
+        last_rc = rc;
+        last_rp = rp;
+        last_minflt = minflt;
+        if (stall && copy_ns > last_copy_ns) {
+            std::printf("       guest copies %.1f MB in %.1f thread-ms, %.1f ms on CPU (kernel %.1f ms, "
+                        "%llu page faults in large copies) (%.2f GB/s per thread)\n",
+                        (copy_bytes - last_copy_bytes) / 1e6, (copy_ns - last_copy_ns) / 1e6,
+                        (copy_cpu - last_copy_cpu) / 1e6, (copy_sys - last_copy_sys) / 1e3,
+                        static_cast<unsigned long long>(copy_flt - last_copy_flt),
+                        double(copy_bytes - last_copy_bytes) / double(copy_ns - last_copy_ns));
+        }
+        last_copy_ns = copy_ns;
+        last_copy_cpu = copy_cpu;
+        last_copy_sys = copy_sys;
+        last_copy_flt = copy_flt;
+        last_copy_bytes = copy_bytes;
+        last_proc_flt = proc_flt;
+        last_sigf = sigf;
+        std::copy(std::begin(t_now), std::end(t_now), std::begin(last_t));
+        last_draws = draws;
+        last_dispatches = dispatches;
+        last_subs = subs;
+        last_sys = sys_us;
+        last_user = user_us;
+        last_invol = invol;
+        last_vol = vol;
+        last_gpu_ns = gpu_ns;
+        last_images = images;
+        last_image_bytes = image_bytes;
+        last_buffer_bytes = buffer_bytes;
+        ++frames;
+        const double window = std::chrono::duration<double>(now - window_start).count();
+        if (window >= 5.0) {
+            const u32 compiles = Vulkan::g_mt_compiles.exchange(0);
+            const u64 compile_ns = Vulkan::g_mt_compile_ns.exchange(0);
+            const double capture_ms = Vulkan::g_mt_capture_ns.exchange(0) / 1e6;
+            const double async_ms = Vulkan::g_mt_async_ns.exchange(0) / 1e6;
+            const double wait_ms = Vulkan::g_mt_compile_wait_ns.exchange(0) / 1e6;
+            const double snapshot_ms = Vulkan::g_mt_snapshot_ns.exchange(0) / 1e6;
+            const double guest_wait_ms = Vulkan::g_mt_guest_wait_ns.exchange(0) / 1e6;
+            const u32 pending_draws = Vulkan::g_mt_pending_draws.exchange(0);
+            const u64 direct = Vulkan::Scheduler::direct_recordings.exchange(0);
+            const u64 faults = MtStats::tracker_faults.exchange(0);
+            // GPU command thread CPU time per draw: comparable between builds even when the scene
+            // (and so the frame rate) differs a little.
+            static u64 window_draws = 0, window_gpu_us = 0;
+            const u64 all_draws = MtStats::draws.load();
+            const u64 gpu_us = MtStats::gpu_user_us.load() + MtStats::gpu_sys_us.load();
+            const double us_per_draw = all_draws > window_draws
+                                           ? double(gpu_us - window_gpu_us) / (all_draws - window_draws)
+                                           : 0.0;
+            const double draws_per_frame = frames ? double(all_draws - window_draws) / frames : 0.0;
+            window_draws = all_draws;
+            window_gpu_us = gpu_us;
+            std::printf("Frame stats: %.1f FPS, worst frame %.1f ms (vblank %u Hz); "
+                        "%u shader/pipeline compiles, %.1f ms; async: capture %.1f ms, workers "
+                        "%.1f ms, sync wait %.1f ms, snapshots %.1f ms, GPU capture wait %.1f ms, "
+                        "%u pending draws; %llu recorder syncs; "
+                        "%.0f write faults/s, %lld hot pages; GPU thread %.2f us/draw, "
+                        "%.0f draws/frame, idle %.1f%%; blocked: recorder %.1f%%, host copies "
+                        "%.1f%% (%.0f/frame), copy threads %.1f%%, GPU ticks %.1f%%; "
+                        "reduced-size draws %.0f/frame of %.0f in the scene\n",
+                        frames / window, worst_ms, EmulatorSettings.GetVblankFrequency(), compiles,
+                        compile_ns / 1e6, capture_ms, async_ms, wait_ms, snapshot_ms, guest_wait_ms,
+                        pending_draws,
+                        static_cast<unsigned long long>(direct),
+                        faults / window, static_cast<long long>(MtStats::hot_pages.load()),
+                        us_per_draw, draws_per_frame,
+                        MtStats::gpu_idle_ns.exchange(0) / (window * 1e7),
+                        MtStats::sync_recording_ns.exchange(0) / (window * 1e7),
+                        MtStats::host_copies_wait_ns.exchange(0) / (window * 1e7),
+                        frames ? double(MtStats::host_copy_waits.exchange(0)) / frames : 0.0,
+                        MtStats::copy_threads_wait_ns.exchange(0) / (window * 1e7),
+                        MtStats::tick_wait_ns.exchange(0) / (window * 1e7),
+                        frames ? double(MtStats::reduced_draws.exchange(0)) / frames : 0.0,
+                        frames ? double(MtStats::scene_draws.exchange(0)) / frames : 0.0);
+            presenter->GetRasterizer().GetPipelineCache().ReportCompilerStats();
+            Vulkan::WaitDiagnostics::Report();
+            // Frame pacing: spread of the guest flip intervals (judder that the mean hides).
+            if (intervals.size() > 2) {
+                std::vector<double> sorted = intervals;
+                std::sort(sorted.begin(), sorted.end());
+                const double median = sorted[sorted.size() / 2];
+                double sum = 0, sq = 0;
+                u32 spikes = 0;
+                for (const double ms : intervals) {
+                    sum += ms;
+                    sq += ms * ms;
+                    spikes += ms > 1.5 * median;
+                }
+                const double mean = sum / intervals.size();
+                std::printf("Frame pacing: median %.2f ms, stddev %.2f ms, p99 %.2f ms, "
+                            "%u frames over 1.5x median\n",
+                            median, std::sqrt(std::max(0.0, sq / intervals.size() - mean * mean)),
+                            sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes);
+            }
+            intervals.clear();
+            window_start = now;
+            frames = 0;
+            worst_ms = 0;
+            stalls_shown = 0;
+            std::fill(std::begin(last_wait) + 1, std::begin(last_wait) + 6, 0);
+        }
+    }
 
     // Update flip status.
     auto* port = req.port;
@@ -278,15 +607,19 @@ void VideoOutDriver::Flip(const Request& req) {
 }
 
 void VideoOutDriver::DrawBlankFrame() {
-    const auto empty_frame = presenter->PrepareBlankFrame(true);
-    presenter->Present(empty_frame, false, false);
+    RunPresenter([this] {
+        const auto empty_frame = presenter->PrepareBlankFrame(true);
+        presenter->Present(empty_frame, false, false);
+    }, true);
 }
 
 void VideoOutDriver::DrawLastFrame() {
-    const auto frame = presenter->PrepareLastFrame();
-    if (frame != nullptr) {
-        presenter->Present(frame, true);
-    }
+    RunPresenter([this] {
+        const auto frame = presenter->PrepareLastFrame();
+        if (frame != nullptr) {
+            presenter->Present(frame, true);
+        }
+    }, true);
 }
 
 bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
@@ -326,14 +659,17 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         frame = presenter->PrepareFrame(group, buffer.address_left);
     }
 
-    std::scoped_lock lock{mutex};
-    requests.push({
-        .frame = frame,
-        .port = port,
-        .flip_arg = flip_arg,
-        .index = index,
-        .eop = is_eop,
-    });
+    {
+        std::scoped_lock lock{mutex};
+        requests.push({
+            .frame = frame,
+            .port = port,
+            .flip_arg = flip_arg,
+            .index = index,
+            .eop = is_eop,
+        });
+    }
+    request_cv.notify_one();
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
@@ -345,6 +681,28 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
     Common::AccurateTimer timer{vblank_period};
 
+    // minustwo: frame limit (see EmulatorSettings::GetFrameLimit). A request waits in the queue
+    // until its slot; slots advance by one period (no drift) but never lag behind by more.
+    // minustwo: the in-game menu changes the limit and the engine rate live (MtSettings::fps_limit,
+    // engine_fps); the uncapped presets keep their fixed limit, still capped by the engine rate.
+    // MT_FPS_LIMIT (measurements) is used as given.
+    const bool measured_limit = std::getenv("MT_FPS_LIMIT") != nullptr;
+    const int vblank_hz = int(EmulatorSettings.GetVblankFrequency());
+    const auto current_limit = [&] {
+        if (measured_limit) {
+            return MtEnv::FrameLimit();
+        }
+        const int limit = vblank_hz == 480 ? int(MtEnv::FrameLimit())
+                                           : MtSettings::Get().fps_limit.load();
+        return u32(MtGraphics::PresentLimit(limit, MtSettings::EngineFpsNow(), vblank_hz));
+    };
+    u32 frame_limit = current_limit();
+    auto frame_period = frame_limit ? std::chrono::nanoseconds(1000000000 / frame_limit)
+                                    : std::chrono::nanoseconds(0);
+    auto next_flip = std::chrono::steady_clock::now();
+    std::printf("VideoOut: vblank %u Hz, frame limit %u FPS\n",
+                EmulatorSettings.GetVblankFrequency(), frame_limit);
+
     const auto receive_request = [this] -> Request {
         std::scoped_lock lk{mutex};
         if (!requests.empty()) {
@@ -355,8 +713,28 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return {};
     };
 
+    // minustwo: with a frame limit (uncapped presets) a queued flip is presented as soon as it
+    // arrives and its slot allows, between vblanks, instead of on the next vblank tick.
+    bool immediate_flips = frame_limit != 0;
+    // minustwo: on a display at a whole multiple of the vblank rate (120 Hz) the vblank ticks on
+    // its own vblanks (mt_vblank.h): on the timer alone the two clocks drift apart and a frame
+    // lasts 1 or 3 refreshes now and then. Not with a frame limit (flips between ticks).
+    MtVblank::Pacer pacer{vblank_hz};
+
     while (!token.stop_requested()) {
+        MtSettings::SyncEngineFps();
+        if (const u32 limit = current_limit(); limit != frame_limit) {
+            frame_limit = limit;
+            frame_period = limit ? std::chrono::nanoseconds(1000000000 / limit) : std::chrono::nanoseconds(0);
+            immediate_flips = limit != 0;
+            next_flip = std::chrono::steady_clock::now();
+            std::printf("VideoOut: frame limit %u FPS\n", limit);
+        }
+        if (!immediate_flips && pacer.Wait()) {
+            timer = Common::AccurateTimer{vblank_period}; // this tick starts now
+        }
         timer.Start();
+        const auto tick_deadline = std::chrono::steady_clock::now() + vblank_period;
 
         if (DebugState.IsGuestThreadsPaused()) {
             DrawLastFrame();
@@ -366,8 +744,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
-        if (vblank_status.count % (main_port.flip_rate + 1) == 0) {
+        const auto now = std::chrono::steady_clock::now();
+        const bool flip_slot = !frame_limit || now >= next_flip;
+        if (flip_slot && vblank_status.count % (main_port.flip_rate + 1) == 0) {
             const auto request = receive_request();
+            if (request && frame_limit) {
+                next_flip = std::max(next_flip + frame_period, now - frame_period);
+            }
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
                     if (!main_port.is_open) {
@@ -406,7 +789,33 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             main_port.vblank_cv.notify_all();
         }
 
-        timer.End();
+        if (!immediate_flips || main_port.flip_rate != 0) {
+            timer.End();
+            continue;
+        }
+        while (!token.stop_requested()) {
+            {
+                std::unique_lock lk{mutex};
+                if (!request_cv.wait_until(lk, tick_deadline,
+                                           [&] { return !requests.empty(); })) {
+                    break; // next vblank
+                }
+            }
+            if (std::chrono::steady_clock::now() < next_flip) {
+                if (next_flip >= tick_deadline) {
+                    break;
+                }
+                std::this_thread::sleep_until(next_flip);
+            }
+            const auto now = std::chrono::steady_clock::now();
+            const auto request = receive_request();
+            if (request) {
+                next_flip = std::max(next_flip + frame_period, now - frame_period);
+                Flip(request);
+                FRAME_END;
+            }
+        }
+        std::this_thread::sleep_until(tick_deadline);
     }
 }
 

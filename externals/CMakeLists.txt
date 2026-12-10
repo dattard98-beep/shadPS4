@@ -435,3 +435,28 @@ if (NOT TARGET ZArchive::zarchive)
     target_compile_features(zarchive PRIVATE cxx_std_20)
     add_library(ZArchive::zarchive ALIAS zarchive)
 endif()
+
+# FSR-Vulkan (FSR 3.1 and FSR 4 for Vulkan)
+foreach(patch IN ITEMS
+        0001-FSR-4-v07-provider-MT_FSR4_PROFILE-pass-timings-MT_F.patch
+        0002-ffx_vk-include-mutex-for-libc.patch
+        0003-ffx-sdk-include-libc-headers.patch)
+    set(patch_file ${CMAKE_CURRENT_SOURCE_DIR}/fsr-vulkan-patches/${patch})
+    execute_process(COMMAND git apply --reverse --check ${patch_file}
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fsr-vulkan
+                    RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
+    if (NOT already_applied EQUAL 0)
+        execute_process(COMMAND git apply ${patch_file}
+                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/fsr-vulkan
+                        RESULT_VARIABLE apply_result)
+        if (NOT apply_result EQUAL 0)
+            message(FATAL_ERROR "Could not apply ${patch} to externals/fsr-vulkan")
+        endif()
+    endif()
+endforeach()
+set(FFX_VK_PORTABLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(FFX_VK_PORTABLE_BUILD_PROBE OFF CACHE BOOL "" FORCE)
+set(FFX_VK_PORTABLE_BUILD_FSR3_3_1_5_SCAFFOLD OFF CACHE BOOL "" FORCE)
+set(FFX_VK_PORTABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/fsr-vulkan-cmake ${CMAKE_MODULE_PATH})
+add_subdirectory(fsr-vulkan EXCLUDE_FROM_ALL SYSTEM)

@@ -30,10 +30,16 @@ struct Choice {
     std::string display_mode = "Fullscreen (Borderless)";
     u32 width = 1920;
     u32 height = 1080;
-    u32 game_output_height = 1080;
-    std::string present_mode = "Fifo";
-    bool fsr = false;
+    std::string resolution = "native";
+    int upscaler = 0;
+    int preset = 1;
+    bool vsync = true;
+    int fps_limit = 60;
+    int frames_ahead = 1;
+    bool match_refresh = true;
+    bool fsr = true;
     int sharpening = 2;
+    int anisotropy = 16;
     bool hdr = false;
     bool fps_counter = false;
 };
@@ -50,6 +56,13 @@ struct BootConfig {
 HardwareInfo Detect();
 Choice PickAuto(const HardwareInfo& hw, std::vector<std::string>* reasons = nullptr);
 std::string Describe(const Choice& c);
+
+// Render resolutions, upscalers and quality presets as the screen lists them.
+std::vector<std::string> Resolutions();
+std::string ResolutionLabel(const std::string& name);
+bool UpscalerFits(const std::string& resolution, int upscaler);
+const char* UpscalerLabel(int upscaler);
+const char* PresetLabel(int preset);
 
 // Applied as game-specific values so the launcher's saved config is left untouched.
 void Apply(const Choice& c);

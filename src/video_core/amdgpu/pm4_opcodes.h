@@ -37,7 +37,7 @@ enum class PM4ItOpcode : u32 {
     WriteData = 0x37,
     DrawIndexIndirectMulti = 0x38,
     MemSemaphore = 0x39,
-    WaitRegMem = 0x3C,
+    WaitRegMem = 0x3c,
     IndirectBuffer = 0x3F,
     CondIndirectBuffer = 0x3F,
     CopyData = 0x40,

@@ -38,14 +38,15 @@ const std::vector<Option> DisplayModes = {
     {"Window", "Windowed"},
 };
 
-const std::vector<Option> PresentModes = {
-    {"On (no tearing, matches your screen)", "Fifo"},
-    {"Off, no tearing (lowest delay)", "Mailbox"},
-    {"Off (may tear)", "Immediate"},
-};
-
+const std::vector<std::string> VsyncModes = {"On (no tearing)", "Off (lowest delay)"};
 const std::vector<std::string> SharpeningLevels = {"Off", "Low", "Medium", "High"};
-const std::vector<std::string> GameOutputs = {"1080p (full quality)", "720p (lighter)"};
+const std::vector<int> FpsLimits = {30, 60, 120, 0};
+const std::vector<std::string> FpsLimitLabels = {"30", "60 (the game's own)", "120", "No limit"};
+const std::vector<std::string> FramesAheadLabels = {"Unlimited", "1 (lowest delay)",
+                                                    "2 (smoothest)"};
+const std::vector<int> Anisotropies = {0, 2, 4, 8, 16};
+const std::vector<std::string> AnisotropyLabels = {"Game's own", "2x", "4x", "8x", "16x"};
+const std::vector<int> UpscalerOrder = {0, 1, 2, 5, 4};
 
 SDL_Texture* LoadIcon(SDL_Renderer* renderer, const std::vector<u8>& png) {
     if (png.empty()) {
@@ -160,25 +161,96 @@ void DrawManual(Choice& c, const std::vector<std::pair<u32, u32>>& sizes) {
         c.height = sizes[size_index].second;
     }
 
-    Row("Game picture", "The picture the game itself draws. 720p only helps very weak PCs.");
-    int output = c.game_output_height >= 1080 ? 0 : 1;
-    if (Combo("##output", output, GameOutputs)) {
-        c.game_output_height = output == 0 ? 1080 : 720;
+    Row("Game resolution",
+        "What the game draws at. Higher is sharper but needs a faster GPU. Ultrawide sizes "
+        "widen the view.");
+    const auto resolutions = Resolutions();
+    std::vector<std::string> resolution_labels;
+    int resolution_index = 0;
+    for (int i = 0; i < static_cast<int>(resolutions.size()); ++i) {
+        resolution_labels.push_back(ResolutionLabel(resolutions[i]));
+        if (resolutions[i] == c.resolution) {
+            resolution_index = i;
+        }
+    }
+    if (Combo("##resolution", resolution_index, resolution_labels)) {
+        c.resolution = resolutions[resolution_index];
+    }
+
+    Row("Upscaler",
+        "Draws fewer pixels and rebuilds a sharp picture at the game resolution: faster at "
+        "1440p and 4K. FSR 4 needs a recent AMD GPU, DLSS an NVIDIA RTX GPU; FSR 3.1 runs "
+        "on any GPU.");
+    std::vector<std::string> upscaler_labels;
+    std::vector<int> upscalers;
+    int upscaler_index = 0;
+    for (const int u : UpscalerOrder) {
+        if (!UpscalerFits(c.resolution, u)) {
+            continue;
+        }
+        if (u == c.upscaler) {
+            upscaler_index = static_cast<int>(upscalers.size());
+        }
+        upscalers.push_back(u);
+        upscaler_labels.push_back(UpscalerLabel(u));
+    }
+    if (!UpscalerFits(c.resolution, c.upscaler)) {
+        c.upscaler = 0;
+    }
+    if (Combo("##upscaler", upscaler_index, upscaler_labels)) {
+        c.upscaler = upscalers[upscaler_index];
+    }
+
+    if (c.upscaler != 0 && c.upscaler != 4) {
+        Row("Upscaler quality", "Quality looks best; Performance is fastest.");
+        std::vector<std::string> presets;
+        for (int p = 0; p < 5; ++p) {
+            presets.emplace_back(PresetLabel(p));
+        }
+        Combo("##preset", c.preset, presets);
     }
 
     Row("VSync", "On keeps motion smooth without tearing. Off lowers input delay.");
-    int present = IndexOf(PresentModes, c.present_mode);
-    if (Combo("##present", present, Labels(PresentModes))) {
-        c.present_mode = PresentModes[present].value;
+    int vsync = c.vsync ? 0 : 1;
+    if (Combo("##vsync", vsync, VsyncModes)) {
+        c.vsync = vsync == 0;
     }
 
-    Row("FSR upscaling", "Sharper picture when your screen is bigger than the game's picture.");
+    Row("Frame rate limit", "The game is made for 60.");
+    int fps = 1;
+    for (int i = 0; i < static_cast<int>(FpsLimits.size()); ++i) {
+        if (FpsLimits[i] == c.fps_limit) {
+            fps = i;
+        }
+    }
+    if (Combo("##fps_limit", fps, FpsLimitLabels)) {
+        c.fps_limit = FpsLimits[fps];
+    }
+
+    Row("Frames ahead", "Frames the GPU may queue. Fewer lowers delay, more evens out pacing.");
+    Combo("##frames_ahead", c.frames_ahead, FramesAheadLabels);
+
+    Row("Match refresh rate",
+        "On 144 Hz and similar screens, runs the screen at 120 Hz so every frame lasts the "
+        "same.");
+    ImGui::Checkbox("##match_refresh", &c.match_refresh);
+
+    Row("Texture filtering", "Sharper ground and walls at an angle. Costs little.");
+    int aniso = 4;
+    for (int i = 0; i < static_cast<int>(Anisotropies.size()); ++i) {
+        if (Anisotropies[i] == c.anisotropy) {
+            aniso = i;
+        }
+    }
+    if (Combo("##aniso", aniso, AnisotropyLabels)) {
+        c.anisotropy = Anisotropies[aniso];
+    }
+
+    Row("Screen scaling (FSR 1)", "Sharper picture when your screen is bigger than the game's.");
     ImGui::Checkbox("##fsr", &c.fsr);
 
-    if (c.fsr) {
-        Row("Sharpening", "How crisp FSR makes edges. Too high can look grainy.");
-        Combo("##sharpening", c.sharpening, SharpeningLevels);
-    }
+    Row("Sharpening", "How crisp edges look. Too high can look grainy.");
+    Combo("##sharpening", c.sharpening, SharpeningLevels);
 
     Row("HDR", "Only for HDR screens with HDR turned on in Windows.");
     ImGui::Checkbox("##hdr", &c.hdr);
@@ -249,7 +321,8 @@ bool Show(const std::string& game_title, const std::vector<u8>& icon_png) {
     io.FontGlobalScale = 0.5f;
     const auto max_dim = SDL_GetNumberProperty(SDL_GetRendererProperties(renderer),
                                                SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 8192);
-    const int atlas_max = static_cast<int>(std::bit_floor(std::max<s64>(max_dim, 512)));
+    const int atlas_max =
+        static_cast<int>(std::bit_floor(static_cast<u64>(std::max<s64>(max_dim, 512))));
     io.Fonts->TexMaxWidth = atlas_max;
     io.Fonts->TexMaxHeight = atlas_max;
     ImGui::GetStyle().ScaleAllSizes(scale);

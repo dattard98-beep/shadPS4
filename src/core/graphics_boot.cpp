@@ -18,6 +18,8 @@
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
 #include "core/graphics_boot.h"
+#include "mt_graphics.h"
+#include "mt_settings.h"
 
 namespace Core::GraphicsBoot {
 
@@ -131,19 +133,44 @@ const char* SharpeningName(int level) {
     return names[std::clamp(level, 0, 3)];
 }
 
-int SharpeningAttenuation(int level) {
-    static constexpr int attenuation[] = {0, 500, 250, 100};
-    return attenuation[std::clamp(level, 0, 3)];
+int SharpeningStrength(int level) {
+    static constexpr int strength[] = {0, 50, 75, 90};
+    return strength[std::clamp(level, 0, 3)];
+}
+
+int OutputIndex(const std::string& resolution) {
+    const auto [w, h] = MtGraphics::ResolutionSize(resolution);
+    for (int i = 0; i < MtSettings::OutputCount; ++i) {
+        if (MtSettings::OutputWidths[i] == w && MtSettings::OutputHeights[i] == h) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+std::string ResolutionFor(int width, int height) {
+    for (const auto& name : MtGraphics::ResolutionNames()) {
+        if (MtGraphics::ResolutionSize(name) == std::pair{width, height}) {
+            return name;
+        }
+    }
+    return {};
 }
 
 void ToJson(nlohmann::json& j, const Choice& c) {
     j = {{"display_mode", c.display_mode},
          {"width", c.width},
          {"height", c.height},
-         {"game_output_height", c.game_output_height},
-         {"present_mode", c.present_mode},
+         {"resolution", c.resolution},
+         {"upscaler", c.upscaler},
+         {"preset", c.preset},
+         {"vsync", c.vsync},
+         {"fps_limit", c.fps_limit},
+         {"frames_ahead", c.frames_ahead},
+         {"match_refresh", c.match_refresh},
          {"fsr", c.fsr},
          {"sharpening", c.sharpening},
+         {"anisotropy", c.anisotropy},
          {"hdr", c.hdr},
          {"fps_counter", c.fps_counter}};
 }
@@ -152,10 +179,16 @@ void FromJson(const nlohmann::json& j, Choice& c) {
     c.display_mode = j.value("display_mode", c.display_mode);
     c.width = j.value("width", c.width);
     c.height = j.value("height", c.height);
-    c.game_output_height = j.value("game_output_height", c.game_output_height);
-    c.present_mode = j.value("present_mode", c.present_mode);
+    c.resolution = j.value("resolution", c.resolution);
+    c.upscaler = std::clamp(j.value("upscaler", c.upscaler), 0, MtSettings::UpscalerCount - 1);
+    c.preset = std::clamp(j.value("preset", c.preset), 0, MtSettings::PresetCount - 1);
+    c.vsync = j.value("vsync", c.vsync);
+    c.fps_limit = j.value("fps_limit", c.fps_limit);
+    c.frames_ahead = std::clamp(j.value("frames_ahead", c.frames_ahead), 0, 2);
+    c.match_refresh = j.value("match_refresh", c.match_refresh);
     c.fsr = j.value("fsr", c.fsr);
-    c.sharpening = j.value("sharpening", c.sharpening);
+    c.sharpening = std::clamp(j.value("sharpening", c.sharpening), 0, 3);
+    c.anisotropy = MtGraphics::ParseAnisotropy(j.value("anisotropy", c.anisotropy));
     c.hdr = j.value("hdr", c.hdr);
     c.fps_counter = j.value("fps_counter", c.fps_counter);
 }
@@ -180,6 +213,41 @@ HardwareInfo Detect() {
     return hw;
 }
 
+std::vector<std::string> Resolutions() {
+    return MtGraphics::ResolutionNames();
+}
+
+std::string ResolutionLabel(const std::string& name) {
+    const auto [w, h] = MtGraphics::ResolutionSize(name);
+    std::string label = fmt::format("{}x{}", w, h);
+    if (name == "native") {
+        label += " (the game's own)";
+    } else if (MtGraphics::WiderThan16x9(name)) {
+        label += " (ultrawide)";
+    } else if (w * 9 != h * 16) {
+        label += w * 10 == h * 16 ? " (16:10)" : " (4:3)";
+    }
+    return label;
+}
+
+bool UpscalerFits(const std::string& resolution, int upscaler) {
+    if (upscaler == MtSettings::UpscalerOff || upscaler == MtSettings::UpscalerTaa) {
+        return true;
+    }
+    return OutputIndex(resolution) >= 0;
+}
+
+const char* UpscalerLabel(int upscaler) {
+    static constexpr const char* names[MtSettings::UpscalerCount] = {
+        "Off",        "AMD FSR 3.1", "AMD FSR 4", "AMD FSR 4.1", "TAA (anti-aliasing only)",
+        "NVIDIA DLSS"};
+    return names[std::clamp(upscaler, 0, MtSettings::UpscalerCount - 1)];
+}
+
+const char* PresetLabel(int preset) {
+    return MtSettings::PresetName(preset);
+}
+
 Choice PickAuto(const HardwareInfo& hw, std::vector<std::string>* reasons) {
     auto note = [&](std::string line) {
         if (reasons) {
@@ -192,6 +260,7 @@ Choice PickAuto(const HardwareInfo& hw, std::vector<std::string>* reasons) {
 
     const bool weak_gpu =
         hw.steam_deck || hw.gpu_integrated || (hw.gpu_found && hw.vram_bytes < (3ull << 30));
+    const bool strong_gpu = hw.gpu_discrete && hw.vram_bytes >= (8ull << 30);
 
     if (hw.steam_deck) {
         c.display_mode = "Fullscreen";
@@ -201,30 +270,49 @@ Choice PickAuto(const HardwareInfo& hw, std::vector<std::string>* reasons) {
         note(fmt::format("Borderless fullscreen at your screen's {}x{}", c.width, c.height));
     }
 
-    c.game_output_height = 1080;
-    note("The game draws its full 1080p picture");
-
-    if (c.height > 1080 && !weak_gpu) {
-        c.fsr = true;
-        c.sharpening = 2;
-        note("FSR upscales the 1080p picture to your screen, with medium sharpening");
-    } else if (c.height > 1080) {
-        c.fsr = true;
-        c.sharpening = 1;
-        note("FSR upscales to your screen, light sharpening to save GPU time");
+    const int screen_h = hw.display_height;
+    const bool ultrawide = hw.display_width * 9 > hw.display_height * 16 + hw.display_height / 8;
+    const std::string exact = ResolutionFor(hw.display_width, hw.display_height);
+    if (hw.steam_deck) {
+        c.resolution = "1280x800";
+        c.upscaler = MtSettings::UpscalerOff;
+        note("The game draws at the Deck's 1280x800");
+    } else if (ultrawide && !exact.empty()) {
+        c.resolution = exact;
+        c.upscaler = MtSettings::UpscalerOff;
+        note(fmt::format("Ultrawide: the game's view widens to your {}x{} screen", hw.display_width,
+                         hw.display_height));
+    } else if (screen_h > 1080 && !weak_gpu) {
+        c.resolution = screen_h >= 2160 ? "4K" : "1440p";
+        c.upscaler =
+            hw.vendor_id == VendorNvidia ? MtSettings::UpscalerDlss : MtSettings::UpscalerFsr3;
+        c.preset = screen_h >= 2160 && !strong_gpu ? MtSettings::Performance : MtSettings::Quality;
+        note(fmt::format("{} upscales to {} ({} mode); FSR 3.1 is used if it is unavailable",
+                         UpscalerLabel(c.upscaler), ResolutionLabel(c.resolution),
+                         PresetLabel(c.preset)));
+    } else if (screen_h > 1080) {
+        c.resolution = "native";
+        c.upscaler = MtSettings::UpscalerOff;
+        note("The game draws at 1080p; the picture is scaled to your screen");
     } else {
-        c.fsr = false;
-        note("No upscaling needed at 1080p or below");
+        c.resolution = "native";
+        c.upscaler = strong_gpu ? MtSettings::UpscalerFsr3 : MtSettings::UpscalerOff;
+        c.preset = MtSettings::NativeAA;
+        note(strong_gpu ? "The game draws at 1080p with FSR 3.1 as anti-aliasing"
+                        : "The game draws at its own 1080p");
     }
 
-    if (hw.refresh_rate <= 75.0f) {
-        c.present_mode = "Fifo";
-        note(fmt::format("VSync on: your screen runs at {:.0f} Hz", hw.refresh_rate));
-    } else {
-        c.present_mode = "Mailbox";
-        note(fmt::format("VSync off without tearing: your screen runs at {:.0f} Hz",
-                         hw.refresh_rate));
-    }
+    c.fsr = true;
+    c.sharpening = weak_gpu ? 1 : 2;
+    c.anisotropy = weak_gpu ? 4 : 16;
+    note(fmt::format("{}x texture filtering, {}", c.anisotropy, SharpeningName(c.sharpening)));
+
+    c.vsync = true;
+    c.match_refresh = true;
+    c.fps_limit = 60;
+    c.frames_ahead = 1;
+    note(fmt::format("VSync on, 60 FPS with even frame pacing on your {:.0f} Hz screen",
+                     hw.refresh_rate));
 
     c.hdr = false;
     c.fps_counter = false;
@@ -235,30 +323,63 @@ std::string Describe(const Choice& c) {
     std::string mode = c.display_mode == "Fullscreen (Borderless)" ? "Borderless"
                        : c.display_mode == "Fullscreen"            ? "Fullscreen"
                                                                    : "Window";
-    std::string vsync = c.present_mode == "Fifo"      ? "VSync on"
-                        : c.present_mode == "Mailbox" ? "VSync off (no tearing)"
-                                                      : "VSync off";
     std::string upscale =
-        c.fsr ? fmt::format("FSR + {}", SharpeningName(c.sharpening)) : std::string("no FSR");
-    return fmt::format("{}x{} {}, game at {}p, {}, {}{}", c.width, c.height, mode,
-                       c.game_output_height, upscale, vsync, c.hdr ? ", HDR" : "");
+        c.upscaler == MtSettings::UpscalerOff
+            ? std::string("no upscaler")
+            : fmt::format("{} {}", UpscalerLabel(c.upscaler), PresetLabel(c.preset));
+    return fmt::format("{}x{} {}, game at {}, {}, {}, {}x AF{}", c.width, c.height, mode,
+                       ResolutionLabel(c.resolution), upscale, c.vsync ? "VSync on" : "VSync off",
+                       c.anisotropy, c.hdr ? ", HDR" : "");
 }
 
 void Apply(const Choice& c) {
+    MtSettings::Load();
+    auto& mt = MtSettings::Get();
     const bool fullscreen = c.display_mode != "Windowed";
     EmulatorSettings.SetFullScreen(fullscreen, true);
     EmulatorSettings.SetFullScreenMode(c.display_mode, true);
     EmulatorSettings.SetWindowWidth(c.width, true);
     EmulatorSettings.SetWindowHeight(c.height, true);
-    const bool hd = c.game_output_height >= 1080;
-    EmulatorSettings.SetInternalScreenWidth(hd ? 1920u : 1280u, true);
-    EmulatorSettings.SetInternalScreenHeight(hd ? 1080u : 720u, true);
-    EmulatorSettings.SetPresentMode(c.present_mode, true);
+    EmulatorSettings.SetInternalScreenWidth(1920u, true);
+    EmulatorSettings.SetInternalScreenHeight(1080u, true);
+    EmulatorSettings.SetPresentMode(c.vsync ? "Fifo" : "Mailbox", true);
     EmulatorSettings.SetFsrEnabled(c.fsr, true);
     EmulatorSettings.SetRcasEnabled(c.fsr && c.sharpening > 0, true);
-    EmulatorSettings.SetRcasAttenuation(SharpeningAttenuation(c.sharpening), true);
     EmulatorSettings.SetHdrAllowed(c.hdr, true);
     EmulatorSettings.SetShowFpsCounter(c.fps_counter, true);
+    EmulatorSettings.SetReadbacksMode(GpuReadbacksMode::Relaxed, true);
+    EmulatorSettings.SetPipelineCacheEnabled(true, true);
+
+    const auto names = MtGraphics::ResolutionNames();
+    const auto find = [&](const std::string& name) {
+        const auto it = std::ranges::find(names, name);
+        return it == names.end() ? 0 : int(it - names.begin());
+    };
+    const int upscaler =
+        UpscalerFits(c.resolution, c.upscaler) ? c.upscaler : MtSettings::UpscalerOff;
+    const bool temporal =
+        upscaler != MtSettings::UpscalerOff && upscaler != MtSettings::UpscalerTaa;
+    mt.upscaler = upscaler;
+    mt.preset = upscaler == MtSettings::UpscalerTaa ? MtSettings::NativeAA : c.preset;
+    mt.render_resolution = temporal ? 0 : find(c.resolution);
+    mt.output_res = temporal ? OutputIndex(c.resolution) : MtSettings::OutputDefault;
+    mt.vsync = c.vsync;
+    mt.match_refresh = c.match_refresh;
+    mt.fps_limit = c.fps_limit;
+    mt.frames_queued = c.frames_ahead;
+    mt.fsr1 = c.fsr;
+    mt.rcas = c.sharpening > 0;
+    mt.rcas_strength = SharpeningStrength(c.sharpening);
+    mt.sharpen = c.sharpening > 0;
+    mt.anisotropy = MtGraphics::ParseAnisotropy(c.anisotropy);
+    mt.hdr = c.hdr;
+    mt.show_fps = c.fps_counter;
+    mt.startup_preset = mt.preset;
+    mt.startup_upscaler = mt.upscaler;
+    mt.startup_output_res = mt.output_res;
+    mt.startup_render_resolution = mt.render_resolution;
+    mt.startup_anisotropy = mt.anisotropy;
+    mt.startup_hdr = mt.hdr;
     LOG_INFO(Loader, "Graphics: {}", Describe(c));
 }
 

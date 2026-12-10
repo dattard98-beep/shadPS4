@@ -166,3 +166,6 @@
 	path = externals/imgui
 	url = https://github.com/shadexternals/imgui.git
 	branch = docking
+[submodule "externals/fsr-vulkan"]
+	path = externals/fsr-vulkan
+	url = https://github.com/FireBurn/FSR-Vulkan.git

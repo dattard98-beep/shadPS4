@@ -176,11 +176,43 @@ jobs:
     - name: Build
       run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --parallel $env:NUMBER_OF_PROCESSORS
 
+    - name: Fetch DLSS SDK
+      id: dlss_sdk
+      continue-on-error: true
+      uses: actions/checkout@v6
+      with:
+        repository: NVIDIA/DLSS
+        path: dlss-sdk
+        lfs: true
+
+    - name: Build DLSS bridge
+      id: dlss_bridge
+      if: steps.dlss_sdk.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      run: |
+        cmake -S externals/dlss-bridge -B build-dlss -G "Visual Studio 17 2022" -A x64 \
+          -DDLSS_SDK_ROOT="$GITHUB_WORKSPACE/dlss-sdk" \
+          -DVULKAN_INCLUDE="$GITHUB_WORKSPACE/externals/vulkan-headers/include"
+        cmake --build build-dlss --config Release
+
+    - name: Package
+      shell: bash
+      run: |
+        mkdir -p package
+        cp build/shadPS4.exe package/
+        if [ "${{ steps.dlss_bridge.outcome }}" = "success" ]; then
+          cp build-dlss/Release/mt_dlss.dll package/
+          cp dlss-sdk/lib/Windows_x86_64/rel/nvngx_dlss.dll package/
+          cp dlss-sdk/LICENSE.txt package/LICENSE-DLSS.txt || true
+        fi
+        bash .github/workflows/scripts/fetch_fsr4_assets.sh package/fsr4_shaders || echo "FSR 4 assets not fetched"
+
     - name: Upload Windows SDL artifact
       uses: actions/upload-artifact@v7
       with:
         name: shadps4-win64-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
-        path: ${{github.workspace}}/build/shadPS4.exe
+        path: ${{github.workspace}}/package
 
   macos-sdl:
     runs-on: macos-26

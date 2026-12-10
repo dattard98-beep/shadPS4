@@ -886,8 +886,33 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/godzilla/mod_sync.h
               src/core/godzilla/exact_math.cpp
               src/core/godzilla/exact_math.h
+              src/core/godzilla/aspect.cpp
+              src/core/godzilla/aspect.h
               src/core/godzilla/label_wait.cpp
               src/core/godzilla/label_wait.h
+              src/core/minustwo/compat.h
+              src/core/minustwo/fault_recover.cpp
+              src/core/minustwo/fault_recover.h
+              src/core/minustwo/mt_copy.cpp
+              src/core/minustwo/mt_copy.h
+              src/core/minustwo/mt_env.h
+              src/core/minustwo/mt_graphics.h
+              src/core/minustwo/mt_label_wait.cpp
+              src/core/minustwo/mt_label_wait.h
+              src/core/minustwo/mt_overlay.cpp
+              src/core/minustwo/mt_overlay.h
+              src/core/minustwo/mt_png.h
+              src/core/minustwo/mt_present_trace.cpp
+              src/core/minustwo/mt_present_trace.h
+              src/core/minustwo/mt_settings.cpp
+              src/core/minustwo/mt_settings.h
+              src/core/minustwo/mt_threads.h
+              src/core/minustwo/mt_toggles.h
+              src/core/minustwo/mt_vblank.cpp
+              src/core/minustwo/mt_vblank.h
+              src/core/minustwo/mt_write_log.cpp
+              src/core/minustwo/mt_write_log.h
+              src/core/minustwo/vk_ffx_dispatch.cpp
               src/core/godzilla/mirror_patch.cpp
               src/core/godzilla/mirror_patch.h
               src/core/godzilla/skin_select.cpp
@@ -1111,6 +1136,7 @@ set(SHADER_RECOMPILER src/shader_recompiler/profile.h
                       src/shader_recompiler/ir/passes/expression_elimination.h
                       src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
                       src/shader_recompiler/ir/passes/hull_shader_transform.cpp
+                      src/shader_recompiler/ir/passes/interpolated_integer_pass.cpp
                       src/shader_recompiler/ir/passes/inject_clip_distance_attributes.cpp
                       src/shader_recompiler/ir/passes/inverse_ballot_elimination_pass.cpp
                       src/shader_recompiler/ir/passes/ir_passes.h
@@ -1253,6 +1279,52 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/texture_cache/texture_cache.h
                src/video_core/texture_cache/tile_manager.cpp
                src/video_core/texture_cache/tile_manager.h
+               src/video_core/renderer_vulkan/vk_barrier_tracker.cpp
+               src/video_core/renderer_vulkan/vk_barrier_tracker.h
+               src/video_core/multi_level_page_table.h
+               src/video_core/amdgpu/mt_msaa.h
+               src/video_core/amdgpu/mt_msaa_default.h
+               src/video_core/page_state.h
+               src/video_core/renderer_vulkan/fsr411/fsr411.cpp
+               src/video_core/renderer_vulkan/fsr411/fsr411.h
+               src/video_core/renderer_vulkan/motion_history.h
+               src/video_core/renderer_vulkan/movie_bars.h
+               src/video_core/renderer_vulkan/scene_resolution.h
+               src/video_core/renderer_vulkan/ui_composition.h
+               src/video_core/renderer_vulkan/vk_amd_paths.h
+               src/video_core/renderer_vulkan/vk_async_compiler.h
+               src/video_core/renderer_vulkan/vk_bind_helper.h
+               src/video_core/renderer_vulkan/vk_blend_rewrite.h
+               src/video_core/renderer_vulkan/vk_camera_motion.cpp
+               src/video_core/renderer_vulkan/vk_camera_motion.h
+               src/video_core/renderer_vulkan/vk_constant_ring.h
+               src/video_core/renderer_vulkan/vk_depth_stencil_state.h
+               src/video_core/renderer_vulkan/vk_dlss.cpp
+               src/video_core/renderer_vulkan/vk_dlss.h
+               src/video_core/renderer_vulkan/vk_draw_pipe.h
+               src/video_core/renderer_vulkan/vk_draw_prep.cpp
+               src/video_core/renderer_vulkan/vk_draw_prep.h
+               src/video_core/renderer_vulkan/vk_frame_capture.cpp
+               src/video_core/renderer_vulkan/vk_frame_capture.h
+               src/video_core/renderer_vulkan/vk_fsr4.cpp
+               src/video_core/renderer_vulkan/vk_fsr4.h
+               src/video_core/renderer_vulkan/vk_gpu_profiler.cpp
+               src/video_core/renderer_vulkan/vk_gpu_profiler.h
+               src/video_core/renderer_vulkan/vk_lighting_test.h
+               src/video_core/renderer_vulkan/vk_object_motion.cpp
+               src/video_core/renderer_vulkan/vk_object_motion.h
+               src/video_core/renderer_vulkan/vk_pass_census.h
+               src/video_core/renderer_vulkan/vk_scene_resolution.cpp
+               src/video_core/renderer_vulkan/vk_scene_resolution.h
+               src/video_core/renderer_vulkan/vk_temporal_upscaler.cpp
+               src/video_core/renderer_vulkan/vk_temporal_upscaler.h
+               src/video_core/renderer_vulkan/vk_wait_diagnostics.h
+               src/video_core/renderer_vulkan/vk_warmup_inbox.h
+               src/video_core/renderer_vulkan/vk_wave_stats.h
+               src/video_core/texture_cache/aliasing.cpp
+               src/video_core/texture_cache/aliasing.h
+               src/video_core/texture_cache/readback_queue.h
+               src/video_core/texture_cache/readback_sources.h
                src/video_core/texture_cache/types.h
                src/video_core/cache_storage.cpp
                src/video_core/cache_storage.h
@@ -1497,6 +1569,10 @@ set(HOST_SHADERS_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/src/video_core/host_shaders
 add_subdirectory(${HOST_SHADERS_INCLUDE})
 add_dependencies(shadps4 host_shaders)
 target_include_directories(shadps4 PRIVATE ${HOST_SHADERS_INCLUDE})
+target_include_directories(shadps4 PRIVATE src/core/minustwo
+                                          src/video_core/renderer_vulkan/fsr411
+                                          externals/dlss-bridge)
+target_link_libraries(shadps4 PRIVATE ffx-vulkan::portable ffx-vulkan::fsr4-v07-vulkan)
 
 # embed resources
 

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <optional>
+#include <vector>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
@@ -27,6 +29,9 @@
 #include "input/controller.h"
 #include "input/input_handler.h"
 #include "input/input_mouse.h"
+#include "mt_graphics.h"
+#include "mt_settings.h"
+#include "mt_vblank.h"
 #include "sdl_window.h"
 #include "video_core/renderdoc.h"
 
@@ -95,6 +100,25 @@ static Uint32 SDLCALL PollControllerLightColour(void* userdata, SDL_TimerID time
     return interval;
 }
 
+static std::optional<SDL_DisplayMode> RefreshFor60(SDL_DisplayID display,
+                                                   const SDL_DisplayMode* desktop) {
+    int count = 0;
+    SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &count);
+    std::vector<SDL_DisplayMode> candidates;
+    std::vector<float> rates;
+    for (int i = 0; modes && i < count; ++i) {
+        if (modes[i]->w == desktop->w && modes[i]->h == desktop->h &&
+            modes[i]->format == desktop->format &&
+            modes[i]->pixel_density == desktop->pixel_density) {
+            candidates.push_back(*modes[i]);
+            rates.push_back(modes[i]->refresh_rate);
+        }
+    }
+    SDL_free(modes);
+    const int best = MtGraphics::RefreshFor60(rates, desktop->refresh_rate);
+    return best >= 0 ? std::optional{candidates[best]} : std::nullopt;
+}
+
 WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controllers_,
                      std::string_view window_title)
     : width{width_}, height{height_}, controllers{*controllers_} {
@@ -147,8 +171,18 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
         error = true;
     }
     if (!error) {
-        SDL_SetWindowFullscreenMode(
-            window, EmulatorSettings.GetFullScreenMode() == "Fullscreen" ? displayMode : NULL);
+        const auto refresh = EmulatorSettings.IsFullScreen() && MtSettings::Get().match_refresh
+                                 ? RefreshFor60(displayIndex, displayMode)
+                                 : std::nullopt;
+        if (refresh) {
+            LOG_INFO(Frontend,
+                     "Display at {:.2f} Hz (the desktop's {:.2f} Hz is not a multiple of 60)",
+                     refresh->refresh_rate, displayMode->refresh_rate);
+        }
+        SDL_SetWindowFullscreenMode(window, refresh ? &*refresh
+                                            : EmulatorSettings.GetFullScreenMode() == "Fullscreen"
+                                                ? displayMode
+                                                : NULL);
     }
     SDL_SetWindowFullscreen(window, EmulatorSettings.IsFullScreen());
     SDL_SyncWindow(window);
@@ -162,6 +196,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     window_info.type = WindowSystemType::Windows;
     window_info.render_surface = SDL_GetPointerProperty(SDL_GetWindowProperties(window),
                                                         SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    MtVblank::Start(window_info.render_surface);
 #elif defined(SDL_PLATFORM_LINUX) || defined(__FreeBSD__)
     // SDL doesn't have a platform define for FreeBSD AAAAAAAAAA
     if (SDL_strcmp(SDL_GetCurrentVideoDriver(), "x11") == 0) {
@@ -490,6 +525,10 @@ void SetDefaultWindowIcon(SDL_Window* window) {
     const auto file = resource.open("src/resources/shadps4.png");
     const std::vector<u8> texData = std::vector<u8>(file.begin(), file.end());
     SetWindowIcon(window, texData);
+}
+
+bool WindowSDL::IsMinimized() const {
+    return (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0;
 }
 
 } // namespace Frontend

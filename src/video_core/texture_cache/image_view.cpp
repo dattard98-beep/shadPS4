@@ -3,12 +3,10 @@
 
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
-#include "video_core/amdgpu/pixel_format.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
-#include "vulkan/vulkan.hpp"
 
 #include <magic_enum/magic_enum.hpp>
 
@@ -17,12 +15,13 @@ namespace VideoCore {
 vk::ImageViewType ConvertImageViewType(AmdGpu::ImageType type) {
     switch (type) {
     case AmdGpu::ImageType::Color1D:
+        return vk::ImageViewType::e1D;
+    case AmdGpu::ImageType::Color1DArray:
+        return vk::ImageViewType::e1DArray;
     case AmdGpu::ImageType::Color2D:
     case AmdGpu::ImageType::Color2DMsaa:
         return vk::ImageViewType::e2D;
-    case AmdGpu::ImageType::Color1DArray:
     case AmdGpu::ImageType::Color2DArray:
-    case AmdGpu::ImageType::Cube:
         return vk::ImageViewType::e2DArray;
     case AmdGpu::ImageType::Color3D:
         return vk::ImageViewType::e3D;
@@ -35,13 +34,12 @@ bool IsViewTypeCompatible(AmdGpu::ImageType view_type, AmdGpu::ImageType image_t
     switch (view_type) {
     case AmdGpu::ImageType::Color1D:
     case AmdGpu::ImageType::Color1DArray:
+        return image_type == AmdGpu::ImageType::Color1D;
     case AmdGpu::ImageType::Color2D:
     case AmdGpu::ImageType::Color2DArray:
     case AmdGpu::ImageType::Color2DMsaa:
     case AmdGpu::ImageType::Color2DMsaaArray:
-    case AmdGpu::ImageType::Cube:
-        return image_type == AmdGpu::ImageType::Color1D ||
-               image_type == AmdGpu::ImageType::Color2D || image_type == AmdGpu::ImageType::Color3D;
+        return image_type == AmdGpu::ImageType::Color2D || image_type == AmdGpu::ImageType::Color3D;
     case AmdGpu::ImageType::Color3D:
         return image_type == AmdGpu::ImageType::Color3D;
     default:
@@ -61,14 +59,15 @@ ImageViewInfo::ImageViewInfo(const AmdGpu::Image& image, const Shader::ImageReso
         format = Vulkan::LiverpoolToVK::PromoteFormatToDepth(format);
     }
 
-    range.base.level = std::min<u32>(image.base_level, image.NumLevels() - 1);
+    range.base.level = image.base_level;
     range.base.layer = std::min<u32>(image.base_array, image.NumLayers() - 1);
     range.extent.levels = image.NumViewLevels(desc.is_array);
     range.extent.layers = image.NumViewLayers(desc.is_array);
     type = image.GetViewType(desc.is_array);
     min_lod = static_cast<u32>(image.min_lod);
+
     if (!is_storage) {
-        mapping = image.DstSelect();
+        mapping = Vulkan::LiverpoolToVK::ComponentMapping(image.DstSelect());
     }
 }
 
@@ -118,16 +117,37 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         aspect = vk::ImageAspectFlagBits::eStencil;
     }
 
-    const auto components = info.mapping == AmdGpu::IdentityMapping
-                                ? vk::ComponentMapping{}
-                                : Vulkan::LiverpoolToVK::ComponentMapping(info.mapping);
+    // minustwo: storage writes never convert to sRGB and sRGB formats cannot be storage images
+    // (AMD's driver loses the device on such a view; NVIDIA tolerates it): write through the
+    // UNORM format, which stores the same bytes.
+    if (info.is_storage) {
+        switch (format) {
+        case vk::Format::eR8G8B8A8Srgb:
+            format = vk::Format::eR8G8B8A8Unorm;
+            break;
+        case vk::Format::eB8G8R8A8Srgb:
+            format = vk::Format::eB8G8R8A8Unorm;
+            break;
+        case vk::Format::eA8B8G8R8SrgbPack32:
+            format = vk::Format::eA8B8G8R8UnormPack32;
+            break;
+        case vk::Format::eR8Srgb:
+            format = vk::Format::eR8Unorm;
+            break;
+        case vk::Format::eR8G8Srgb:
+            format = vk::Format::eR8G8Unorm;
+            break;
+        default:
+            break;
+        }
+    }
 
     const vk::ImageViewCreateInfo image_view_ci = {
         .pNext = &usage_ci,
         .image = image.GetImage(),
         .viewType = ConvertImageViewType(info.type),
         .format = instance.GetSupportedFormat(format, image.format_features),
-        .components = components,
+        .components = info.mapping,
         .subresourceRange{
             .aspectMask = aspect,
             .baseMipLevel = info.range.base.level,

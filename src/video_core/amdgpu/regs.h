@@ -4,7 +4,9 @@
 #pragma once
 
 #include <algorithm>
-
+#include <bitset>
+#include <cstring>
+#include <vector>
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
@@ -184,37 +186,70 @@ union Regs {
         return nullptr;
     }
 
-    /// Screen, window and generic scissors combined, with the window offset applied and
-    /// negative values clamped to 0.
-    Scissor GetCombinedScissor() const {
-        const bool enable_offset = !window_scissor.window_offset_disable;
-        const s16 x_offset = enable_offset ? window_offset.window_x_offset : 0;
-        const s16 y_offset = enable_offset ? window_offset.window_y_offset : 0;
-        const auto top_left = [](s16 scr, s16 win, s16 gen, s16 offset) {
-            return Scissor::Clamp(std::max({scr, s16(win + offset), s16(gen + offset)}));
-        };
-        const auto bottom_right = [](s16 scr, s16 win, s16 gen, s16 offset) {
-            return Scissor::Clamp(std::min({scr, s16(win + offset), s16(gen + offset)}));
-        };
-        Scissor scissor{};
-        scissor.top_left_x = top_left(screen_scissor.top_left_x, window_scissor.top_left_x,
-                                      generic_scissor.top_left_x, x_offset);
-        scissor.top_left_y = top_left(screen_scissor.top_left_y, window_scissor.top_left_y,
-                                      generic_scissor.top_left_y, y_offset);
-        scissor.bottom_right_x =
-            bottom_right(screen_scissor.bottom_right_x, window_scissor.bottom_right_x,
-                         generic_scissor.bottom_right_x, x_offset);
-        scissor.bottom_right_y =
-            bottom_right(screen_scissor.bottom_right_y, window_scissor.bottom_right_y,
-                         generic_scissor.bottom_right_y, y_offset);
-        return scissor;
-    }
-
     bool IsClipDisabled() const {
         return clipper_control.clip_disable || primitive_type == PrimitiveType::RectList;
     }
 
     void SetDefaults();
+};
+
+// minustwo: register blocks written by a stretch of packets, and their values at its end. The
+// draw-preparation scanner records one per submission so a worker reaches the state at the
+// start of any later submission without replaying the packets in between.
+struct RegDirty {
+    static constexpr u32 BlockWords = 32;
+    static constexpr u32 NumBlocks = Regs::NumRegs / BlockWords;
+    std::bitset<NumBlocks> blocks;
+    bool reset = false; ///< ClearState: defaults, then only the blocks marked after it
+
+    void Mark(u32 word, u32 count) {
+        if (count == 0 || word >= Regs::NumRegs) {
+            return;
+        }
+        const u32 last = std::min(word + count, Regs::NumRegs) - 1;
+        for (u32 block = word / BlockWords; block <= last / BlockWords; ++block) {
+            blocks.set(block);
+        }
+    }
+    template <typename T>
+    void MarkField(const Regs& regs, const T& field) {
+        const auto offset = reinterpret_cast<const u8*>(&field) -
+                            reinterpret_cast<const u8*>(regs.reg_array.data());
+        Mark(u32(offset / sizeof(u32)), u32((sizeof(T) + sizeof(u32) - 1) / sizeof(u32)));
+    }
+    void Clear() {
+        blocks.reset();
+        reset = false;
+    }
+};
+
+struct RegDelta {
+    bool reset = false;
+    std::vector<u16> blocks;
+    std::vector<u32> words;
+
+    void Capture(const Regs& regs, const RegDirty& dirty) {
+        reset = dirty.reset;
+        blocks.clear();
+        words.clear();
+        for (u32 block = 0; block < RegDirty::NumBlocks; ++block) {
+            if (dirty.blocks.test(block)) {
+                blocks.push_back(u16(block));
+                const u32* src = regs.reg_array.data() + block * RegDirty::BlockWords;
+                words.insert(words.end(), src, src + RegDirty::BlockWords);
+            }
+        }
+    }
+    void Apply(Regs& regs) const {
+        if (reset) {
+            regs.SetDefaults();
+        }
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            std::memcpy(regs.reg_array.data() + blocks[i] * RegDirty::BlockWords,
+                        words.data() + i * RegDirty::BlockWords,
+                        RegDirty::BlockWords * sizeof(u32));
+        }
+    }
 };
 
 #undef DO_CONCAT2

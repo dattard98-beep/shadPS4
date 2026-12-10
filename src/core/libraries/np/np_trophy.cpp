@@ -208,8 +208,8 @@ struct TrophyContext {
     std::filesystem::path xml_save_file;   // The actual file for tracking progress per-user.
     std::filesystem::path icons_dir;       // .../Icons/
 };
-static Common::SlotVector<OrbisNpTrophyHandle> trophy_handles{MaxTrophyHandles};
-static Common::SlotVector<ContextKey> trophy_contexts{MaxTrophyContexts};
+static Common::SlotVector<OrbisNpTrophyHandle> trophy_handles{};
+static Common::SlotVector<ContextKey> trophy_contexts{};
 static std::unordered_map<ContextKey, TrophyContext, ContextKeyHash> contexts_internal{};
 
 // Unlock platinum when a saved game already has every base-game trophy unlocked.
@@ -381,7 +381,7 @@ s32 PS4_SYSV_ABI sceNpTrophyCreateContext(OrbisNpTrophyContext* context,
         return ORBIS_NP_TROPHY_ERROR_INVALID_ARGUMENT;
     }
 
-    if (trophy_contexts.Size() >= MaxTrophyContexts) {
+    if (trophy_contexts.size() >= MaxTrophyContexts) {
         return ORBIS_NP_TROPHY_ERROR_CONTEXT_EXCEEDS_MAX;
     }
 
@@ -390,7 +390,7 @@ s32 PS4_SYSV_ABI sceNpTrophyCreateContext(OrbisNpTrophyContext* context,
         return ORBIS_NP_TROPHY_ERROR_CONTEXT_ALREADY_EXISTS;
     }
 
-    const auto ctx_id = trophy_contexts.Insert(user_id, service_label);
+    const auto ctx_id = trophy_contexts.insert(user_id, service_label);
 
     *context = ctx_id.index + 1;
 
@@ -409,11 +409,11 @@ s32 PS4_SYSV_ABI sceNpTrophyCreateHandle(OrbisNpTrophyHandle* handle) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_ARGUMENT;
     }
 
-    if (trophy_handles.Size() >= MaxTrophyHandles) {
+    if (trophy_handles.size() >= MaxTrophyHandles) {
         return ORBIS_NP_TROPHY_ERROR_HANDLE_EXCEEDS_MAX;
     }
 
-    const auto handle_id = trophy_handles.Insert();
+    const auto handle_id = trophy_handles.insert();
 
     *handle = handle_id.index + 1;
     LOG_INFO(Lib_NpTrophy, "New handle = {}", *handle);
@@ -430,16 +430,16 @@ int PS4_SYSV_ABI sceNpTrophyDestroyContext(OrbisNpTrophyContext context) {
     Common::SlotId contextId;
     contextId.index = context - 1;
 
-    if (contextId.index >= trophy_contexts.Size()) {
+    if (contextId.index >= trophy_contexts.size()) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
 
-    if (!trophy_contexts.IsAllocated(contextId)) {
+    if (!trophy_contexts.is_allocated(contextId)) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
 
     ContextKey contextkey = trophy_contexts[contextId];
-    trophy_contexts.Erase(contextId);
+    trophy_contexts.erase(contextId);
     contexts_internal.erase(contextkey);
 
     return ORBIS_OK;
@@ -450,16 +450,16 @@ s32 PS4_SYSV_ABI sceNpTrophyDestroyHandle(OrbisNpTrophyHandle handle) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_HANDLE;
 
     s32 handle_index = handle - 1;
-    if (handle_index >= trophy_handles.Size()) {
+    if (handle_index >= trophy_handles.size()) {
         LOG_ERROR(Lib_NpTrophy, "Invalid handle {}", handle);
         return ORBIS_NP_TROPHY_ERROR_INVALID_HANDLE;
     }
 
-    if (!trophy_handles.IsAllocated({static_cast<u32>(handle_index)})) {
+    if (!trophy_handles.is_allocated({static_cast<u32>(handle_index)})) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_HANDLE;
     }
 
-    trophy_handles.Erase({static_cast<u32>(handle_index)});
+    trophy_handles.erase({static_cast<u32>(handle_index)});
     LOG_INFO(Lib_NpTrophy, "Handle {} destroyed", handle);
     return ORBIS_OK;
 }
@@ -479,7 +479,7 @@ int PS4_SYSV_ABI sceNpTrophyGetGameIcon(OrbisNpTrophyContext context, OrbisNpTro
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size()) {
+    if (contextId.index >= trophy_contexts.size()) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
     ContextKey contextkey = trophy_contexts[contextId];
@@ -530,7 +530,7 @@ int PS4_SYSV_ABI sceNpTrophyGetGameInfo(OrbisNpTrophyContext context, OrbisNpTro
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size()) {
+    if (contextId.index >= trophy_contexts.size()) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
     ContextKey contextkey = trophy_contexts[contextId];
@@ -651,7 +651,7 @@ int PS4_SYSV_ABI sceNpTrophyGetGroupInfo(OrbisNpTrophyContext context, OrbisNpTr
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size()) {
+    if (contextId.index >= trophy_contexts.size()) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
     ContextKey contextkey = trophy_contexts[contextId];
@@ -761,13 +761,13 @@ int PS4_SYSV_ABI sceNpTrophyGetTrophyIcon(OrbisNpTrophyContext context, OrbisNpT
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size() || !trophy_contexts.IsAllocated(contextId)) {
+    if (contextId.index >= trophy_contexts.size() || !trophy_contexts.is_allocated(contextId)) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
 
     s32 handle_index = handle - 1;
-    if (handle_index >= trophy_handles.Size() ||
-        !trophy_handles.IsAllocated({static_cast<u32>(handle_index)})) {
+    if (handle_index >= trophy_handles.size() ||
+        !trophy_handles.is_allocated({static_cast<u32>(handle_index)})) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_HANDLE;
     }
 
@@ -840,7 +840,7 @@ int PS4_SYSV_ABI sceNpTrophyGetTrophyInfo(OrbisNpTrophyContext context, OrbisNpT
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size()) {
+    if (contextId.index >= trophy_contexts.size()) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
     ContextKey contextkey = trophy_contexts[contextId];
@@ -931,13 +931,13 @@ s32 PS4_SYSV_ABI sceNpTrophyGetTrophyUnlockState(OrbisNpTrophyContext context,
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size() || !trophy_contexts.IsAllocated(contextId)) {
+    if (contextId.index >= trophy_contexts.size() || !trophy_contexts.is_allocated(contextId)) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
 
     s32 handle_index = handle - 1;
-    if (handle_index >= trophy_handles.Size() ||
-        !trophy_handles.IsAllocated({static_cast<u32>(handle_index)})) {
+    if (handle_index >= trophy_handles.size() ||
+        !trophy_handles.is_allocated({static_cast<u32>(handle_index)})) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_HANDLE;
     }
 
@@ -991,13 +991,13 @@ int PS4_SYSV_ABI sceNpTrophyRegisterContext(OrbisNpTrophyContext context,
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size() || !trophy_contexts.IsAllocated(contextId)) {
+    if (contextId.index >= trophy_contexts.size() || !trophy_contexts.is_allocated(contextId)) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
 
     s32 handle_index = handle - 1;
-    if (handle_index >= trophy_handles.Size() ||
-        !trophy_handles.IsAllocated({static_cast<u32>(handle_index)})) {
+    if (handle_index >= trophy_handles.size() ||
+        !trophy_handles.is_allocated({static_cast<u32>(handle_index)})) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_HANDLE;
     }
 
@@ -1075,13 +1075,13 @@ int PS4_SYSV_ABI sceNpTrophyUnlockTrophy(OrbisNpTrophyContext context, OrbisNpTr
 
     Common::SlotId contextId;
     contextId.index = context - 1;
-    if (contextId.index >= trophy_contexts.Size() || !trophy_contexts.IsAllocated(contextId)) {
+    if (contextId.index >= trophy_contexts.size() || !trophy_contexts.is_allocated(contextId)) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_CONTEXT;
     }
 
     s32 handle_index = handle - 1;
-    if (handle_index >= trophy_handles.Size() ||
-        !trophy_handles.IsAllocated({static_cast<u32>(handle_index)})) {
+    if (handle_index >= trophy_handles.size() ||
+        !trophy_handles.is_allocated({static_cast<u32>(handle_index)})) {
         return ORBIS_NP_TROPHY_ERROR_INVALID_HANDLE;
     }
 
