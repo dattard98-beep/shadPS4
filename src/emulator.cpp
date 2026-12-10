@@ -36,6 +36,7 @@
 #include "core/file_format/psf.h"
 #include "core/file_format/trp.h"
 #include "core/file_sys/fs.h"
+#include "core/graphics_boot.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/net/net_discovery.h"
@@ -47,6 +48,7 @@
 #include "core/memory.h"
 #include "core/user_settings.h"
 #include "emulator.h"
+#include "imgui/boot_screen/boot_screen.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderdoc.h"
 
@@ -607,6 +609,16 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
                                        Common::g_scm_branch, Common::g_scm_desc, game_title);
         }
     }
+    const auto boot_config = Core::GraphicsBoot::LoadConfig();
+    if (boot_config.show_screen) {
+        auto boot_icon = mnt->ReadFile("/app0/sce_sys/icon0.png");
+        if (!BootScreen::Show(title, boot_icon.value_or(std::vector<u8>{}))) {
+            std::quick_exit(0);
+        }
+    } else {
+        Core::GraphicsBoot::ApplySaved(boot_config);
+    }
+
     window = std::make_unique<Frontend::WindowSDL>(EmulatorSettings.GetWindowWidth(),
                                                    EmulatorSettings.GetWindowHeight(), controllers,
                                                    window_title);

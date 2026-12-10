@@ -1031,6 +1031,8 @@ set(CORE src/core/aerolib/stubs.cpp
          src/core/emulator_state.cpp
          src/core/emulator_state.h
          src/core/emulator_settings.cpp
+         src/core/graphics_boot.cpp
+         src/core/graphics_boot.h
          src/core/emulator_settings.h
          src/core/user_manager.cpp
          src/core/user_manager.h
@@ -1287,6 +1289,8 @@ set(IMGUI src/imgui/imgui_config.h
           src/imgui/renderer/texture_manager.cpp
           src/imgui/renderer/texture_manager.h
           src/imgui/big_picture/big_picture.cpp
+          src/imgui/boot_screen/boot_screen.cpp
+          src/imgui/boot_screen/boot_screen.h
           src/imgui/big_picture/big_picture.h
           src/imgui/big_picture/settings_dialog_imgui.cpp
           src/imgui/big_picture/settings_dialog_imgui.h
