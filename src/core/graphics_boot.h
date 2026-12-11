@@ -19,6 +19,8 @@ struct HardwareInfo {
     bool gpu_discrete = false;
     bool gpu_integrated = false;
     u64 vram_bytes = 0;
+    u64 ram_bytes = 0;
+    bool dlss_possible = false;
     int display_width = 1920;
     int display_height = 1080;
     float refresh_rate = 60.0f;

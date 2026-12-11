@@ -7,6 +7,8 @@
 #include <thread>
 
 #define VK_NO_PROTOTYPES
+#include <SDL3/SDL_cpuinfo.h>
+#include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_video.h>
 #include <SDL3/SDL_vulkan.h>
@@ -127,6 +129,48 @@ void DetectDisplay(HardwareInfo& hw) {
     }
 }
 
+bool DlssPossible(const HardwareInfo& hw) {
+#ifdef _WIN32
+    if (hw.vendor_id != VendorNvidia || hw.gpu_name.find("RTX") == std::string::npos) {
+        return false;
+    }
+    const char* base = SDL_GetBasePath();
+    if (!base) {
+        return false;
+    }
+    const std::filesystem::path directory = std::filesystem::path(base);
+    std::error_code ec;
+    return std::filesystem::exists(directory / "mt_dlss.dll", ec) &&
+           std::filesystem::exists(directory / "nvngx_dlss.dll", ec);
+#else
+    (void)hw;
+    return false;
+#endif
+}
+
+enum class GpuTier { Low, Mid, High };
+
+bool StrongIntegrated(const HardwareInfo& hw) {
+    static constexpr const char* names[] = {"780M", "880M", "890M", "8050S", "8060S"};
+    return std::any_of(std::begin(names), std::end(names), [&](const char* name) {
+        return hw.gpu_name.find(name) != std::string::npos;
+    });
+}
+
+GpuTier ClassifyGpu(const HardwareInfo& hw) {
+    const bool little_ram = hw.ram_bytes != 0 && hw.ram_bytes < (6ull << 30);
+    if (!hw.gpu_found || hw.gpu_integrated || !hw.gpu_discrete) {
+        return GpuTier::Low;
+    }
+    if (hw.vram_bytes < (4ull << 30)) {
+        return GpuTier::Low;
+    }
+    if (hw.vram_bytes < (8ull << 30) || little_ram) {
+        return GpuTier::Mid;
+    }
+    return GpuTier::High;
+}
+
 const char* SharpeningName(int level) {
     static constexpr const char* names[] = {"no sharpening", "low sharpening", "medium sharpening",
                                             "high sharpening"};
@@ -200,16 +244,19 @@ HardwareInfo Detect() {
     hw.cpu_threads = static_cast<int>(std::thread::hardware_concurrency());
     DetectDisplay(hw);
     DetectGpu(hw);
+    hw.ram_bytes = static_cast<u64>(std::max(0, SDL_GetSystemRAM())) << 20;
+    hw.dlss_possible = DlssPossible(hw);
     const char* deck_env = std::getenv("SteamDeck");
     hw.steam_deck = IsSteamDeckGpu(hw.vendor_id, hw.device_id) ||
                     (deck_env != nullptr && std::string(deck_env) == "1");
     LOG_INFO(Loader,
-             "Graphics auto: GPU '{}' ({:#x}:{:#x}, {} MiB, {}), display {}x{} @ {:.1f} Hz, {} CPU "
-             "threads{}",
+             "Graphics auto: GPU '{}' ({:#x}:{:#x}, {} MiB, {}), {} MiB RAM, display {}x{} @ "
+             "{:.1f} Hz, {} CPU threads{}{}",
              hw.gpu_name, hw.vendor_id, hw.device_id, hw.vram_bytes >> 20,
              hw.gpu_discrete ? "discrete" : (hw.gpu_integrated ? "integrated" : "other"),
-             hw.display_width, hw.display_height, hw.refresh_rate, hw.cpu_threads,
-             hw.steam_deck ? ", Steam Deck" : "");
+             hw.ram_bytes >> 20, hw.display_width, hw.display_height, hw.refresh_rate,
+             hw.cpu_threads, hw.steam_deck ? ", Steam Deck" : "",
+             hw.dlss_possible ? ", DLSS files present" : "");
     return hw;
 }
 
@@ -258,9 +305,10 @@ Choice PickAuto(const HardwareInfo& hw, std::vector<std::string>* reasons) {
     c.width = static_cast<u32>(hw.display_width);
     c.height = static_cast<u32>(hw.display_height);
 
-    const bool weak_gpu =
-        hw.steam_deck || hw.gpu_integrated || (hw.gpu_found && hw.vram_bytes < (3ull << 30));
-    const bool strong_gpu = hw.gpu_discrete && hw.vram_bytes >= (8ull << 30);
+    const GpuTier tier = ClassifyGpu(hw);
+    const bool strong_igpu = hw.gpu_integrated && StrongIntegrated(hw);
+    const int anti_aliasing =
+        hw.dlss_possible ? MtSettings::UpscalerDlss : MtSettings::UpscalerFsr3;
 
     if (hw.steam_deck) {
         c.display_mode = "Fullscreen";
@@ -282,32 +330,55 @@ Choice PickAuto(const HardwareInfo& hw, std::vector<std::string>* reasons) {
         c.upscaler = MtSettings::UpscalerOff;
         note(fmt::format("Ultrawide: the game's view widens to your {}x{} screen", hw.display_width,
                          hw.display_height));
-    } else if (screen_h > 1080 && !weak_gpu) {
-        c.resolution = screen_h >= 2160 ? "4K" : "1440p";
-        c.upscaler =
-            hw.vendor_id == VendorNvidia ? MtSettings::UpscalerDlss : MtSettings::UpscalerFsr3;
-        c.preset = screen_h >= 2160 && !strong_gpu ? MtSettings::Performance : MtSettings::Quality;
-        note(fmt::format("{} upscales to {} ({} mode); FSR 3.1 is used if it is unavailable",
-                         UpscalerLabel(c.upscaler), ResolutionLabel(c.resolution),
-                         PresetLabel(c.preset)));
-    } else if (screen_h > 1080) {
-        c.resolution = "native";
-        c.upscaler = MtSettings::UpscalerOff;
-        note("The game draws at 1080p; the picture is scaled to your screen");
+    } else if (screen_h > 1200) {
+        const char* target = screen_h >= 2160 ? "4K" : "1440p";
+        if (tier == GpuTier::High) {
+            c.resolution = target;
+            c.upscaler = anti_aliasing;
+            c.preset = screen_h < 2160                  ? MtSettings::Quality
+                       : hw.vram_bytes >= (16ull << 30) ? MtSettings::Quality
+                                                        : MtSettings::Balanced;
+            note(fmt::format("{} upscales to {} ({} mode)", UpscalerLabel(c.upscaler),
+                             ResolutionLabel(c.resolution), PresetLabel(c.preset)));
+        } else if (tier == GpuTier::Mid) {
+            c.resolution = target;
+            c.upscaler = MtSettings::UpscalerFsr3;
+            c.preset = screen_h < 2160 ? MtSettings::Performance : MtSettings::UltraPerformance;
+            note(fmt::format("Mid-range graphics card: {} upscales to {} ({} mode)",
+                             UpscalerLabel(c.upscaler), ResolutionLabel(c.resolution),
+                             PresetLabel(c.preset)));
+        } else {
+            c.resolution = "native";
+            c.upscaler = MtSettings::UpscalerFsr3;
+            c.preset = strong_igpu ? MtSettings::Quality : MtSettings::Balanced;
+            note(fmt::format("Light graphics hardware: {} ({} mode) draws fewer pixels, then the "
+                             "1080p picture is scaled to your screen",
+                             UpscalerLabel(c.upscaler), PresetLabel(c.preset)));
+        }
+    } else if (tier == GpuTier::Low) {
+        c.resolution = screen_h < 900 ? "720p" : "native";
+        c.upscaler = MtSettings::UpscalerFsr3;
+        const bool very_weak = (hw.gpu_discrete && hw.vram_bytes < (2ull << 30)) ||
+                               (hw.ram_bytes != 0 && hw.ram_bytes < (5ull << 30));
+        c.preset = very_weak ? MtSettings::Performance
+                             : (strong_igpu ? MtSettings::Quality : MtSettings::Balanced);
+        note(fmt::format("Light graphics hardware: {} ({} mode) draws fewer pixels and shows "
+                         "the picture at {}",
+                         UpscalerLabel(c.upscaler), PresetLabel(c.preset),
+                         ResolutionLabel(c.resolution)));
     } else {
         c.resolution = "native";
-        const int anti_aliasing =
-            hw.vendor_id == VendorNvidia ? MtSettings::UpscalerDlss : MtSettings::UpscalerFsr3;
-        c.upscaler = strong_gpu ? anti_aliasing : MtSettings::UpscalerOff;
+        c.upscaler = tier == GpuTier::High ? anti_aliasing : MtSettings::UpscalerOff;
         c.preset = MtSettings::NativeAA;
-        note(strong_gpu ? fmt::format("The game draws at 1080p with {} as anti-aliasing",
-                                      UpscalerLabel(c.upscaler))
-                        : "The game draws at its own 1080p");
+        note(c.upscaler != MtSettings::UpscalerOff
+                 ? fmt::format("The game draws at 1080p with {} as anti-aliasing",
+                               UpscalerLabel(c.upscaler))
+                 : "The game draws at its own 1080p");
     }
 
     c.fsr = true;
-    c.sharpening = weak_gpu ? 1 : 2;
-    c.anisotropy = weak_gpu ? 4 : 16;
+    c.sharpening = tier == GpuTier::Low && c.upscaler == MtSettings::UpscalerOff ? 1 : 2;
+    c.anisotropy = tier == GpuTier::Low ? 4 : (tier == GpuTier::Mid ? 8 : 16);
     note(fmt::format("{}x texture filtering, {}", c.anisotropy, SharpeningName(c.sharpening)));
 
     c.vsync = true;

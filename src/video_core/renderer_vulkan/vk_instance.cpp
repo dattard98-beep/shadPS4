@@ -526,6 +526,8 @@ bool Instance::CreateDevice() {
     // minustwo: DLSS (optional bridge DLL) needs its own device extensions on NVIDIA GPUs.
     std::vector<const char*> dlss_extensions;
     const auto base_extension_count = enabled_extensions.size();
+    const std::vector<const char*> base_extensions(enabled_extensions.begin(),
+                                                   enabled_extensions.end());
     if (Dlss* dlss = Dlss::Get()) {
         dlss->AppendDeviceExtensions(*instance, physical_device, dlss_extensions);
         for (const char* name : dlss_extensions) {
@@ -764,20 +766,60 @@ bool Instance::CreateDevice() {
     }
 #endif
 
-    auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
+    auto first = physical_device.createDeviceUnique(device_chain.get());
+    vk::Result device_result = first.result;
+    vk::UniqueDevice dev = std::move(first.value);
     if (device_result != vk::Result::eSuccess && enabled_extensions.size() > base_extension_count) {
-        LOG_WARNING(Render_Vulkan, "Device creation failed ({}), retrying without DLSS",
+        LOG_WARNING(Render_Vulkan, "Device creation failed ({}) with the DLSS extensions",
                     vk::to_string(device_result));
-        enabled_extensions.resize(base_extension_count);
         auto& create_info = device_chain.get<vk::DeviceCreateInfo>();
-        create_info.enabledExtensionCount = static_cast<u32>(enabled_extensions.size());
-        create_info.ppEnabledExtensionNames = enabled_extensions.data();
-        if (Dlss* dlss = Dlss::Get()) {
-            dlss->DeviceFailed();
+        const auto retry = [&](bool with_dlss, bool with_binaries) {
+            enabled_extensions.clear();
+            for (const char* name : base_extensions) {
+                if (!with_binaries &&
+                    std::string_view{name} == VK_KHR_PIPELINE_BINARY_EXTENSION_NAME) {
+                    continue;
+                }
+                enabled_extensions.push_back(name);
+            }
+            if (with_dlss) {
+                for (const char* name : dlss_extensions) {
+                    if (std::none_of(enabled_extensions.begin(), enabled_extensions.end(),
+                                     [&](const char* e) { return std::string_view{e} == name; })) {
+                        enabled_extensions.push_back(name);
+                    }
+                }
+            }
+            if (pipeline_binaries) {
+                if (with_binaries) {
+                    device_chain.relink<vk::PhysicalDevicePipelineBinaryFeaturesKHR>();
+                } else {
+                    device_chain.unlink<vk::PhysicalDevicePipelineBinaryFeaturesKHR>();
+                }
+            }
+            create_info.enabledExtensionCount = static_cast<u32>(enabled_extensions.size());
+            create_info.ppEnabledExtensionNames = enabled_extensions.data();
+            auto attempt = physical_device.createDeviceUnique(device_chain.get());
+            LOG_INFO(Render_Vulkan, "Device retry (DLSS {}, pipeline binaries {}): {}",
+                     with_dlss ? "on" : "off", with_binaries ? "on" : "off",
+                     vk::to_string(attempt.result));
+            device_result = attempt.result;
+            dev = std::move(attempt.value);
+        };
+        bool dlss_kept = false;
+        if (pipeline_binaries) {
+            retry(true, false);
+            if (device_result == vk::Result::eSuccess) {
+                pipeline_binaries = false;
+                dlss_kept = true;
+            }
         }
-        auto retry = physical_device.createDeviceUnique(device_chain.get());
-        device_result = retry.result;
-        dev = std::move(retry.value);
+        if (!dlss_kept) {
+            retry(false, true);
+            if (Dlss* dlss = Dlss::Get()) {
+                dlss->DeviceFailed();
+            }
+        }
     }
     if (device_result != vk::Result::eSuccess) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
