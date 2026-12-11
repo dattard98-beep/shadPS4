@@ -48,7 +48,8 @@ void ShowNotice(const std::string& text, int milliseconds = 3000);
 void CycleEngineFps();
 
 /// Present thread: draws into `view` (layout ColorAttachmentOptimal).
-void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
+void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
+            bool reusing_frame = false);
 
 /// The menu is open or a text entry is shown: the game's input is held neutral.
 bool CapturesInput();

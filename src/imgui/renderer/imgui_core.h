@@ -35,7 +35,7 @@ bool IsGamepadInputCaptured();
 ImGuiID NewFrame(bool is_reusing_frame = false);
 
 void Render(const vk::CommandBuffer& cmdbuf, const vk::ImageView& image_view,
-            const vk::Extent2D& extent);
+            const vk::Extent2D& extent, bool clear = true);
 
 bool MustKeepDrawing(); // Force the emulator redraw
 

@@ -1052,7 +1052,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                                vk::PipelineStageFlagBits::eAllCommands,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
         if (overlay) {
-            MtOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
+            MtOverlay::Render(cmdbuf, swapchain.ImageView(), extent, is_reusing_frame);
             const vk::ImageMemoryBarrier to_present{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
                 .dstAccessMask = vk::AccessFlagBits::eNone,
