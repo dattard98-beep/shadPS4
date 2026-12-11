@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <fmt/format.h>
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "mt_watchdog.h"
