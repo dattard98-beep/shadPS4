@@ -28,6 +28,8 @@ public:
     void AppendInstanceExtensions(std::vector<const char*>& enabled);
     void AppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice physical,
                                 std::vector<const char*>& enabled);
+    /// The driver refused the device with these extensions: DLSS turns itself off.
+    void DeviceFailed();
     /// After the device exists.
     void Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device device);
     void Shutdown();

@@ -525,9 +525,11 @@ bool Instance::CreateDevice() {
     vk13_features = feature_chain.get<vk::PhysicalDeviceVulkan13Features>();
     // minustwo: DLSS (optional bridge DLL) needs its own device extensions on NVIDIA GPUs.
     std::vector<const char*> dlss_extensions;
+    const auto base_extension_count = enabled_extensions.size();
     if (Dlss* dlss = Dlss::Get()) {
         dlss->AppendDeviceExtensions(*instance, physical_device, dlss_extensions);
         for (const char* name : dlss_extensions) {
+            LOG_INFO(Render_Vulkan, "DLSS needs extension: {}", name);
             if (std::none_of(enabled_extensions.begin(), enabled_extensions.end(),
                              [&](const char* e) { return std::string_view{e} == name; }) &&
                 enabled_extensions.size() < enabled_extensions.capacity()) {
@@ -763,6 +765,20 @@ bool Instance::CreateDevice() {
 #endif
 
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
+    if (device_result != vk::Result::eSuccess && enabled_extensions.size() > base_extension_count) {
+        LOG_WARNING(Render_Vulkan, "Device creation failed ({}), retrying without DLSS",
+                    vk::to_string(device_result));
+        enabled_extensions.resize(base_extension_count);
+        auto& create_info = device_chain.get<vk::DeviceCreateInfo>();
+        create_info.enabledExtensionCount = static_cast<u32>(enabled_extensions.size());
+        create_info.ppEnabledExtensionNames = enabled_extensions.data();
+        if (Dlss* dlss = Dlss::Get()) {
+            dlss->DeviceFailed();
+        }
+        auto retry = physical_device.createDeviceUnique(device_chain.get());
+        device_result = retry.result;
+        dev = std::move(retry.value);
+    }
     if (device_result != vk::Result::eSuccess) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
         return false;

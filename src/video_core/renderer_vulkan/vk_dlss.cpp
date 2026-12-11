@@ -111,8 +111,9 @@ Dlss::Dlss() : impl{std::make_unique<Impl>()} {
     const auto directory = ExecutableDirectory();
     impl->module = LoadLibraryW((directory / BridgeName).c_str());
     const auto get_api =
-        impl->module ? reinterpret_cast<MtDlssGetApiFn>(GetProcAddress(impl->module, "MtDlssGetApi"))
-                     : nullptr;
+        impl->module
+            ? reinterpret_cast<MtDlssGetApiFn>(GetProcAddress(impl->module, "MtDlssGetApi"))
+            : nullptr;
     impl->api = get_api ? get_api() : nullptr;
     if (!impl->api || impl->api->abi != MT_DLSS_BRIDGE_ABI) {
         impl->Disable("mt_dlss.dll is missing or from another version");
@@ -173,6 +174,10 @@ void Dlss::AppendDeviceExtensions(vk::Instance instance, vk::PhysicalDevice phys
     impl->device_ready = true;
 }
 
+void Dlss::DeviceFailed() {
+    impl->Disable("the GPU refused the extensions DLSS needs");
+}
+
 void Dlss::Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::Device device) {
     if (!impl->eligible || !impl->device_ready || impl->initialized) {
         return;
@@ -204,9 +209,14 @@ bool Dlss::CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc) {
         return false;
     }
     impl->feature.reset();
-    const MtDlssFeature feature{desc.input_width,  desc.input_height, desc.output_width,
-                                desc.output_height, desc.quality,      0,
-                                0,                  desc.hdr ? 1 : 0};
+    const MtDlssFeature feature{desc.input_width,
+                                desc.input_height,
+                                desc.output_width,
+                                desc.output_height,
+                                desc.quality,
+                                0,
+                                0,
+                                desc.hdr ? 1 : 0};
     if (!impl->api->CreateFeature(command, &feature)) {
         return false;
     }
