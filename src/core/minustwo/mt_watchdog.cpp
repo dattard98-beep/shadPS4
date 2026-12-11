@@ -11,8 +11,10 @@
 #include "mt_watchdog.h"
 
 #ifdef _WIN32
-#include <tlhelp32.h>
 #include <windows.h>
+// clang-format off
+#include <tlhelp32.h>
+// clang-format on
 #endif
 
 namespace MtWatchdog {
