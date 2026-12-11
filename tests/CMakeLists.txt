@@ -181,6 +181,7 @@ foreach(t ${TEST_TARGETS})
     target_compile_features(${t} PRIVATE cxx_std_23)
     target_compile_definitions(${t} PRIVATE BOOST_ASIO_STANDALONE)
 endforeach()
+target_include_directories(shadps4_gcn_test PRIVATE ${CMAKE_SOURCE_DIR}/src/core/minustwo)
 
 target_link_libraries(shadps4_settings_test PRIVATE
     GTest::gtest_main
