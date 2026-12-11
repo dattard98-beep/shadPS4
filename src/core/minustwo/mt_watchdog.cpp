@@ -104,8 +104,8 @@ void Dump(int round) {
         stacks.push_back(std::move(stack));
     }
     CloseHandle(snapshot);
-    LOG_WARNING(Loader, "Watchdog: no frame for a while (dump {}), {} threads", round,
-                stacks.size());
+    LOG_WARNING(Loader, "Watchdog: dump {}, {} frames flipped so far, {} threads", round,
+                progress.load(), stacks.size());
     for (const auto& stack : stacks) {
         std::string line;
         for (int i = 0; i < stack.count; ++i) {
@@ -124,20 +124,11 @@ void Start() {
         std::thread([] {
             using namespace std::chrono;
             Common::SetCurrentThreadName("minustwo:Watchdog");
-            std::uint64_t seen = progress.load();
-            auto since = steady_clock::now();
+            const auto start = steady_clock::now();
             int round = 0;
             for (;;) {
                 std::this_thread::sleep_for(seconds(2));
-                const std::uint64_t now = progress.load();
-                if (now != seen) {
-                    seen = now;
-                    since = steady_clock::now();
-                    round = 0;
-                    continue;
-                }
-                const auto stalled = steady_clock::now() - since;
-                if (round < 3 && stalled > seconds(20) * (1 << round)) {
+                if (round < 3 && steady_clock::now() - start > seconds(30) * (1 << round)) {
                     Dump(++round);
                 }
             }
