@@ -24,6 +24,7 @@
 #include "mt_graphics.h"
 #include "mt_present_trace.h"
 #include "mt_vblank.h"
+#include "mt_watchdog.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -761,6 +762,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 }
             } else {
                 Flip(request);
+                MtWatchdog::Frame();
                 FRAME_END;
             }
         }
@@ -812,6 +814,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             if (request) {
                 next_flip = std::max(next_flip + frame_period, now - frame_period);
                 Flip(request);
+                MtWatchdog::Frame();
                 FRAME_END;
             }
         }

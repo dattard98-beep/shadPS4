@@ -37,6 +37,7 @@
 #include "core/file_format/trp.h"
 #include "core/file_sys/fs.h"
 #include "core/graphics_boot.h"
+#include "core/minustwo/mt_watchdog.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/net/net_discovery.h"
@@ -622,6 +623,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     window = std::make_unique<Frontend::WindowSDL>(EmulatorSettings.GetWindowWidth(),
                                                    EmulatorSettings.GetWindowHeight(), controllers,
                                                    window_title);
+    MtWatchdog::Start();
 
     g_window = window.get();
 

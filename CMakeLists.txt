@@ -910,6 +910,8 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/minustwo/mt_toggles.h
               src/core/minustwo/mt_vblank.cpp
               src/core/minustwo/mt_vblank.h
+              src/core/minustwo/mt_watchdog.cpp
+              src/core/minustwo/mt_watchdog.h
               src/core/minustwo/mt_write_log.cpp
               src/core/minustwo/mt_write_log.h
               src/core/minustwo/vk_ffx_dispatch.cpp
