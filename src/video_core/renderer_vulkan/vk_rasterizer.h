@@ -125,6 +125,7 @@ private:
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
     void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);
+    void GzDumpDraw(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset);
 
     void ResetBindings(bool is_compute);
 

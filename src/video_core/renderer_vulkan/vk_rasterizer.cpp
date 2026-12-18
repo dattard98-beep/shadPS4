@@ -10,6 +10,7 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "video_core/renderer_vulkan/gz_dump.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -182,6 +183,95 @@ void Rasterizer::EliminateFastClear() {
     ScopeMarkerEnd();
 }
 
+void Rasterizer::GzDumpDraw(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset) {
+    const auto& regs = liverpool->regs;
+    const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
+    GzDump::DrawInfo info{};
+    info.kind = is_indexed ? 1 : 0;
+    info.vs_hash = vs_info.pgm_hash;
+    info.ps_hash = 0;
+    for (const auto* st : pipeline->GetStages()) {
+        if (st && st->sw_stage == Shader::SwStage::Fragment) {
+            info.ps_hash = st->pgm_hash;
+        }
+    }
+    info.num_indices = regs.num_indices;
+    info.num_instances = regs.num_instances.NumInstances();
+    info.index_offset = index_offset;
+    info.index_type = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16 ? 0 : 1;
+    GzDump::BeginDraw(info);
+
+    // Shader user data and every guest buffer the shaders read (skin matrices live here).
+    for (const auto* st : pipeline->GetStages()) {
+        if (!st) {
+            continue;
+        }
+        const u32 stage_id = static_cast<u32>(st->sw_stage);
+        GzDump::AddUserData(stage_id, st->pgm_hash, st->flattened_ud_buf.data(),
+                            static_cast<u32>(st->flattened_ud_buf.size()));
+        u32 slot = 0;
+        for (const auto& desc : st->buffers) {
+            const u32 this_slot = slot++;
+            if (desc.IsSpecial()) {
+                continue;
+            }
+            const auto vsharp = desc.GetSharp(*st);
+            if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
+                continue;
+            }
+            const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
+            const u32 fmt = static_cast<u32>(vsharp.GetDataFmt()) |
+                            (static_cast<u32>(vsharp.GetNumberFmt()) << 8);
+            GzDump::AddBuffer(0, stage_id, this_slot, vsharp.base_address,
+                              static_cast<u32>(vsharp.GetSize()), vsharp.GetStride(),
+                              vsharp.num_records, fmt,
+                              size ? reinterpret_cast<const u8*>(vsharp.base_address) : nullptr,
+                              static_cast<u32>(size));
+        }
+    }
+
+    // Vertex buffers and attribute layout.
+    {
+        VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
+        VertexInputs<vk::VertexInputBindingDescription2EXT> bindings;
+        VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
+        VertexInputs<AmdGpu::Buffer> guest_buffers;
+        pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
+                                  regs.vgt_instance_step_rate_0, regs.vgt_instance_step_rate_1);
+        for (u32 i = 0; i < guest_buffers.size(); ++i) {
+            const auto& b = guest_buffers[i];
+            const u32 fmt = static_cast<u32>(b.GetDataFmt()) | (static_cast<u32>(b.GetNumberFmt()) << 8);
+            if (b.base_address == 0 || b.GetSize() == 0) {
+                continue;
+            }
+            const u64 size = memory->ClampRangeSize(b.base_address, b.GetSize());
+            GzDump::AddBuffer(1, 0, i, b.base_address, static_cast<u32>(b.GetSize()), b.GetStride(),
+                              b.num_records, fmt,
+                              size ? reinterpret_cast<const u8*>(b.base_address) : nullptr,
+                              static_cast<u32>(size));
+        }
+        for (const auto& a : attributes) {
+            GzDump::AddAttribute(a.location, a.binding, static_cast<u32>(a.format), a.offset);
+        }
+    }
+
+    // Index buffer.
+    if (is_indexed) {
+        const bool is16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+        const u32 isz = is16 ? 2 : 4;
+        const VAddr base = regs.index_base_address.Address<VAddr>();
+        const u32 n = std::min(regs.num_indices, regs.max_index_size);
+        if (base != 0 && n != 0) {
+            const VAddr addr = base + u64(index_offset) * isz;
+            const u64 size = memory->ClampRangeSize(addr, u64(n) * isz);
+            GzDump::AddBuffer(2, 0, 0, addr, static_cast<u32>(u64(n) * isz), isz, n, is16 ? 0 : 1,
+                              size ? reinterpret_cast<const u8*>(addr) : nullptr,
+                              static_cast<u32>(size));
+        }
+    }
+    GzDump::EndDraw();
+}
+
 void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     RENDERER_TRACE;
 
@@ -201,6 +291,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     PrepareRenderState(pipeline);
     if (!BindResources(pipeline)) {
         return;
+    }
+    if (GzDump::IsCapturing()) {
+        GzDumpDraw(pipeline, is_indexed, index_offset);
     }
     const auto state = BeginRendering(pipeline);
 
