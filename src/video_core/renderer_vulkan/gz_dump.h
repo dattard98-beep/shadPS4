@@ -6,13 +6,15 @@
 // against the game number by number.
 //
 // Trigger: create an (optionally non-empty) file named "gzdump.trigger" in the shadPS4 user
-// folder. The first line may hold the number of frames to capture (1..8, default 1). The next
-// presented frame is recorded, written to <user folder>/gzdump/gzdump_<n>.bin and the trigger file
-// is removed. Nothing is recorded or allocated while no capture is armed.
+// folder. The first word may be the number of frames to capture (default 1) or "all"/"0" to keep
+// capturing every presented frame until a file named "gzdump.stop" appears in the same folder. Each
+// captured frame is written to <user folder>/gzdump/gzdump_<n>.bin and the trigger file is removed.
+// Big buffers that repeat from frame to frame are stored once per capture (blob flag bit1 set =
+// data omitted, look it up by hash in an earlier file). Nothing is recorded or allocated while no capture is armed.
 //
 // File layout (little endian):
 //   char[4] "GZD1"; u32 version(=1); u32 frame_number; u32 blob_count; u32 draw_count;
-//   blob_count x { u32 size; u32 flags(bit0 = truncated); u64 hash; u8 data[size]; }   (id = index)
+//   blob_count x { u32 size; u32 flags(bit0 truncated, bit1 data omitted); u64 hash; u8 data[size unless bit1]; }   (id = index)
 //   draw_count x {
 //       u32 draw_index; u32 kind(0 draw,1 indexed,2 indirect,3 indirect indexed);
 //       u64 vs_hash; u64 ps_hash; u32 num_indices; u32 num_instances; u32 index_offset;

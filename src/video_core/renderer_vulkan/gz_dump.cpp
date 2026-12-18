@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
+#include <string>
 #include <vector>
 
 #include "common/logging/log.h"
@@ -55,6 +59,9 @@ std::vector<Blob> blobs;
 std::unordered_map<u64, std::vector<u32>> blob_by_hash;
 u64 total_bytes = 0;
 u32 frames_left = 0;
+bool unlimited = false;
+std::unordered_set<u64> written_keys; // big blobs already saved in an earlier file of this capture
+u32 stop_poll = 0;
 u32 file_counter = 0;
 u32 flip_counter = 0;
 u32 poll_counter = 0;
@@ -110,11 +117,20 @@ void WriteFile() {
     Put<u32>(f, static_cast<u32>(blobs.size()));
     Put<u32>(f, static_cast<u32>(draws.size()));
     for (const auto& b : blobs) {
+        // Big buffers that repeat from frame to frame (vertex/index data) are written once per
+        // capture; later files keep only the hash (flag bit1 = data is in an earlier file).
+        const u64 key = b.hash ^ (u64(b.data.size()) << 40);
+        const bool omit = b.data.size() >= 1024 && !(b.flags & 1) && written_keys.count(key) != 0;
+        if (!omit && b.data.size() >= 1024) {
+            written_keys.insert(key);
+        }
         Put<u32>(f, static_cast<u32>(b.data.size()));
-        Put<u32>(f, b.flags);
+        Put<u32>(f, b.flags | (omit ? 2u : 0u));
         Put<u64>(f, b.hash);
-        f.write(reinterpret_cast<const char*>(b.data.data()),
-                static_cast<std::streamsize>(b.data.size()));
+        if (!omit) {
+            f.write(reinterpret_cast<const char*>(b.data.data()),
+                    static_cast<std::streamsize>(b.data.size()));
+        }
     }
     for (const auto& d : draws) {
         Put<u32>(f, d.index);
@@ -176,8 +192,24 @@ void OnFlip() {
         // The frame that just finished is the captured one.
         WriteFile();
         Clear();
-        if (--frames_left == 0) {
+        bool stop = false;
+        if (unlimited) {
+            if (++stop_poll >= 5) {
+                stop_poll = 0;
+                const auto stop_file =
+                    Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "gzdump.stop";
+                std::error_code sec;
+                if (std::filesystem::exists(stop_file, sec)) {
+                    std::filesystem::remove(stop_file, sec);
+                    stop = true;
+                }
+            }
+        } else if (--frames_left == 0) {
+            stop = true;
+        }
+        if (stop) {
             g_capturing.store(false);
+            LOG_INFO(Render, "GzDump: capture finished ({} files)", file_counter);
         }
         return;
     }
@@ -191,18 +223,32 @@ void OnFlip() {
         return;
     }
     u32 n = 1;
+    unlimited = false;
     {
         std::ifstream t(trigger);
-        int v = 0;
-        if (t >> v && v >= 1 && v <= 8) {
-            n = static_cast<u32>(v);
+        std::string word;
+        if (t >> word) {
+            if (word == "all" || word == "0") {
+                unlimited = true;
+            } else {
+                const long v = std::strtol(word.c_str(), nullptr, 10);
+                if (v >= 1) {
+                    n = static_cast<u32>(std::min<long>(v, 100000));
+                }
+            }
         }
     }
     std::filesystem::remove(trigger, ec);
     Clear();
+    written_keys.clear();
+    stop_poll = 0;
     frames_left = n;
     g_capturing.store(true);
-    LOG_INFO(Render, "GzDump: capture armed for {} frame(s)", n);
+    if (unlimited) {
+        LOG_INFO(Render, "GzDump: capture armed until gzdump.stop appears");
+    } else {
+        LOG_INFO(Render, "GzDump: capture armed for {} frame(s)", n);
+    }
 }
 
 void BeginDraw(const DrawInfo& info) {
