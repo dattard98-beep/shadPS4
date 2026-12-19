@@ -814,6 +814,46 @@ bool Instance::CreateDevice() {
                 dlss_kept = true;
             }
         }
+        if (!dlss_kept && !dlss_extensions.empty()) {
+            // Diagnostic: find out which extension the driver refuses, one at a time. Each
+            // attempt starts from the base extensions (pipeline binaries are off in the chain
+            // after the retry above) and the devices created here are destroyed right away.
+            const auto probe = [&](const std::vector<const char*>& extra, const char* what) {
+                std::vector<const char*> list;
+                for (const char* name : base_extensions) {
+                    if (std::string_view{name} != VK_KHR_PIPELINE_BINARY_EXTENSION_NAME) {
+                        list.push_back(name);
+                    }
+                }
+                for (const char* name : extra) {
+                    if (std::none_of(list.begin(), list.end(), [&](const char* e) {
+                            return std::string_view{e} == std::string_view{name};
+                        })) {
+                        list.push_back(name);
+                    }
+                }
+                auto& info = device_chain.get<vk::DeviceCreateInfo>();
+                info.enabledExtensionCount = static_cast<u32>(list.size());
+                info.ppEnabledExtensionNames = list.data();
+                auto attempt = physical_device.createDeviceUnique(device_chain.get());
+                LOG_INFO(Render_Vulkan, "DLSS probe ({}): {}", what,
+                         vk::to_string(attempt.result));
+                return attempt.result == vk::Result::eSuccess;
+            };
+            probe({}, "base extensions only");
+            std::vector<const char*> accepted;
+            for (const char* name : dlss_extensions) {
+                auto one = accepted;
+                one.push_back(name);
+                if (probe(one, name)) {
+                    accepted.push_back(name);
+                } else {
+                    LOG_WARNING(Render_Vulkan, "DLSS probe: the driver refuses {} (on top of {} "
+                                               "accepted DLSS extension(s))",
+                                name, accepted.size());
+                }
+            }
+        }
         if (!dlss_kept) {
             retry(false, true);
             if (Dlss* dlss = Dlss::Get()) {
