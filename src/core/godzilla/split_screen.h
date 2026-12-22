@@ -14,6 +14,10 @@
 // The view a frame shows travels with the game's own end-of-frame command to its render thread and
 // from there to the presenter, which shows the newest frame of each view side by side.
 //
+// The VS MODE menu gets a "Split Screen" row under Offline Versus' own. Both players join there
+// with their accept button, then Offline Versus' screens follow; in the kaiju list the first pick
+// is player 1's, with the first controller, and the second player 2's, with the second.
+//
 // Set GZ_SPLIT=0 to switch it off, GZ_SPLIT=box for two uncropped 16:9 pictures.
 
 #pragma once
@@ -31,6 +35,22 @@ enum class Layout {
     Fill, // each view fills its half of the picture
     Box,  // each view is a 16:9 picture in its half
 };
+
+// What the overlay shows over the menus.
+struct Prompt {
+    enum class Kind {
+        None,
+        Join,  // waiting for both players
+        Stage, // player 1 chooses the mode and the stage
+        Pick,  // whose turn it is in the kaiju list
+    };
+    Kind kind = Kind::None;
+    bool joined[2]{};
+    bool controller2 = false;
+    u32 picks = 0; // kaiju picked so far
+};
+
+Prompt GetPrompt();
 
 // Before the game is loaded: not switched off by GZ_SPLIT.
 bool MayBeUsed();

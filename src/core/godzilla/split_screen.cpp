@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <mutex>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -29,6 +32,10 @@ constexpr u64 SelectCamera = 0x496d20;
 constexpr u64 UpdateFrame = 0x577eb0;
 constexpr u64 DrawFrame = 0x578550;
 constexpr u64 EndFrame = 0x6463a0;
+constexpr u64 ReadMenuInput = 0x41d580;
+constexpr u64 FindText = 0x43f250;
+constexpr u64 AddTextOffline = 0x6e4cc0; // Offline Versus' version of the next one
+constexpr u64 AddText = 0x6e5077;        // the game's own, past Offline Versus' hook
 constexpr u64 StickX = 0x56bdd0;
 constexpr u64 StickY = 0x56bdf0;
 
@@ -39,8 +46,15 @@ constexpr u64 CameraListBegin = 0xac0900;
 constexpr u64 CameraListEnd = 0xac0908;
 constexpr u64 CameraSelected = 0xac0918;
 constexpr u64 Online = 0xac3350;
-constexpr u64 Pad2Handle = 0xe183e0 + 0xf310;
-constexpr u64 OfflineVersusMatch = 0xf3eb98; // Offline Versus 0.2: a match is on
+constexpr u64 Pads = 0xe183e0 + 0xee50;
+constexpr u64 PadBytes = 0x270;
+constexpr u64 PadPressed = 0x1d0;
+constexpr u64 Pad2Handle = Pads + PadBytes + 0x250;
+constexpr u64 AcceptButton = 0xe183e0 + 0xf830;
+constexpr u64 CancelButton = AcceptButton + 4;
+constexpr u64 OfflineVersusChosen = 0xf3eb9c; // its screens are the ones being used
+constexpr u64 OfflineVersusPicks = 0xf3eb02;  // Offline Versus 0.2: kaiju picked so far
+constexpr u64 OfflineVersusMatch = 0xf3eb98;  // Offline Versus 0.2: a match is on
 
 constexpr u32 BattleCameraTask = 0x601;
 
@@ -51,6 +65,27 @@ constexpr u64 LensDirty = 0x560 + 0x3b0;
 constexpr u64 LensAspect = 0x560 + 0x3b8;
 constexpr u64 LensAspectUsed = 0x560 + 0x40 + 0x29c;
 
+// Offsets in a menu.
+constexpr u64 MenuState = 0x9a;
+constexpr u64 MenuTextHandle = 0x3c0;
+constexpr u64 MenuText = 0x3c8;
+constexpr u64 MenuPressed = 0x3e0;
+constexpr u64 MenuHeld = 0x3e4;
+constexpr u64 MenuRepeat = 0x3e8;
+
+constexpr u16 VsMenuOpening = 0;
+constexpr u16 VsMenuChoosing = 0x10;
+constexpr u16 SelectStarting = 0x60;
+constexpr u32 LastStockRow = 2;
+constexpr u32 SplitRow = 4;
+
+enum class Session {
+    None,
+    Joining,
+    Accepting, // both joined, the menu is told so
+    Joined,
+};
+
 u8* g_image = nullptr; // what is at LinkBase
 Layout g_layout = Layout::Off;
 
@@ -60,6 +95,14 @@ s32 g_second_index = 0;
 s32 g_draw_view = FullScreen;
 bool g_active = false;
 bool g_was_active = false;
+
+Session g_session = Session::None;
+bool g_joined[2]{};
+u32 g_joined_frames = 0;
+
+std::mutex g_prompt_mutex;
+Prompt g_prompt;
+std::chrono::steady_clock::time_point g_prompt_time;
 
 // Written by a stub on the game's render thread, read there.
 s32 g_flip_view = FullScreen;
@@ -86,8 +129,8 @@ void Select(s32 index) {
 }
 
 bool Wanted() {
-    return g_layout != Layout::Off && At<s32>(Online) == 0 && At<u8>(OfflineVersusMatch) != 0 &&
-           At<s32>(Pad2Handle) >= 0;
+    return g_layout != Layout::Off && g_session == Session::Joined && At<s32>(Online) == 0 &&
+           At<u8>(OfflineVersusMatch) != 0 && At<s32>(Pad2Handle) >= 0;
 }
 
 // The camera list belongs to the battle: when it goes, so did our camera.
@@ -178,9 +221,10 @@ PS4_SYSV_ABI void OnBattleStart() {
     g_second_camera = 0;
     if (!Wanted()) {
         LOG_INFO(Core,
-                 "Godzilla split screen: not used in this battle (offline {}, Offline Versus "
-                 "match {}, controller 2 {})",
-                 At<s32>(Online) == 0, At<u8>(OfflineVersusMatch) != 0, At<s32>(Pad2Handle) >= 0);
+                 "Godzilla split screen: not used in this battle (joined {}, offline {}, Offline "
+                 "Versus match {}, controller 2 {})",
+                 g_session == Session::Joined, At<s32>(Online) == 0,
+                 At<u8>(OfflineVersusMatch) != 0, At<s32>(Pad2Handle) >= 0);
         return;
     }
     const u64 first = At<u64>(BattleCamera);
@@ -209,6 +253,157 @@ PS4_SYSV_ABI void OnPickControl(u64 control) {
     if (player == 1) {
         LOG_INFO(Core, "Godzilla split screen: player 2 is {}", human ? "a person" : "the CPU");
     }
+}
+
+void ShowPrompt(Prompt::Kind kind) {
+    std::scoped_lock lock{g_prompt_mutex};
+    g_prompt.kind = kind;
+    g_prompt.joined[0] = g_joined[0];
+    g_prompt.joined[1] = g_joined[1];
+    g_prompt.controller2 = At<s32>(Pad2Handle) >= 0;
+    g_prompt.picks = At<u8>(OfflineVersusPicks);
+    g_prompt_time = std::chrono::steady_clock::now();
+}
+
+void MenuInput(u64 menu) {
+    Guest<PS4_SYSV_ABI void (*)(u64)>(ReadMenuInput)(menu);
+}
+
+// Our row fades and moves with the row above Offline Versus' own.
+void FollowStockRow(u64 menu) {
+    const u64 text = Field<u64>(menu, MenuText);
+    if (!text ||
+        Guest<PS4_SYSV_ABI u64 (*)(u32)>(GetTask)(Field<u32>(menu, MenuTextHandle)) != text) {
+        return;
+    }
+    const auto find = Guest<PS4_SYSV_ABI u64 (*)(u64, u32)>(FindText);
+    const u64 stock = find(text, LastStockRow);
+    const u64 ours = find(text, SplitRow);
+    if (!stock || !ours) {
+        return;
+    }
+    Field<u16>(ours, 0x192) = Field<u16>(stock, 0x192);
+    Field<u32>(ours, 0x1b0) = Field<u32>(stock, 0x1b0);
+    Field<u32>(ours, 0x1b4) = Field<u32>(stock, 0x1b4);
+    Field<u32>(ours, 0xdc) = Field<u32>(stock, 0xdc);
+}
+
+// In place of the VS MODE menu's call that reads the controller.
+PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
+    MenuInput(menu);
+    FollowStockRow(menu);
+    const u16 state = Field<u16>(menu, MenuState);
+    if (state == VsMenuOpening) {
+        g_session = Session::None;
+    }
+    if (g_session == Session::Joined) {
+        if (state == VsMenuChoosing) {
+            g_session = Session::None; // back out of Offline Versus' screens
+        } else {
+            ShowPrompt(Prompt::Kind::Stage);
+        }
+    }
+    if (g_session != Session::Joining && g_session != Session::Accepting) {
+        return;
+    }
+    Field<u32>(menu, MenuPressed) = 0;
+    Field<u32>(menu, MenuHeld) = 0;
+    Field<u32>(menu, MenuRepeat) = 0;
+    if (state != VsMenuChoosing) {
+        g_session = Session::None;
+        return;
+    }
+    const u32 accept = At<u32>(AcceptButton);
+    const u32 cancel = At<u32>(CancelButton);
+    if (At<s32>(Pad2Handle) < 0) {
+        g_joined[1] = false;
+    }
+    if (g_joined[0] && g_joined[1]) {
+        // Both names stay lit for a moment, then the menu sees its row chosen.
+        if (++g_joined_frames >= 30) {
+            g_session = Session::Accepting;
+            Field<u32>(menu, MenuPressed) = accept;
+            return;
+        }
+    } else {
+        g_joined_frames = 0;
+        for (u32 player = 0; player < 2; ++player) {
+            const u32 pressed = At<u32>(Pads + player * PadBytes + PadPressed);
+            if (player == 1 && At<s32>(Pad2Handle) < 0) {
+                break;
+            }
+            if (pressed & cancel) {
+                if (player == 0 && !g_joined[0]) {
+                    g_session = Session::None;
+                    return;
+                }
+                g_joined[player] = false;
+            } else if (pressed & accept) {
+                g_joined[player] = true;
+            }
+        }
+    }
+    ShowPrompt(Prompt::Kind::Join);
+}
+
+// The Split Screen row was chosen. True: both have joined, go on to Offline Versus' screens.
+PS4_SYSV_ABI bool OnSplitRow() {
+    if (g_session == Session::Accepting) {
+        g_session = Session::Joined;
+        LOG_INFO(Core, "Godzilla split screen: both players joined");
+        return true;
+    }
+    g_session = Session::Joining;
+    g_joined[0] = g_joined[1] = false;
+    g_joined_frames = 0;
+    return false;
+}
+
+// In place of the stage and kaiju screens' call that reads the controller.
+PS4_SYSV_ABI void OnSelectInput(u64 menu) {
+    if (g_session != Session::Joined || At<u8>(OfflineVersusChosen) == 0) {
+        MenuInput(menu);
+        return;
+    }
+    // The call reads the first controller: for player 2's pick, put the second in its place.
+    const bool second = At<u8>(OfflineVersusPicks) == 1 && At<s32>(Pad2Handle) >= 0;
+    const auto swap = [] {
+        u8* pads = &At<u8>(Pads);
+        std::swap_ranges(pads, pads + PadBytes, pads + PadBytes);
+    };
+    if (second) {
+        swap();
+    }
+    MenuInput(menu);
+    if (second) {
+        swap();
+    }
+    if (Field<u16>(menu, MenuState) != SelectStarting) {
+        ShowPrompt(Prompt::Kind::Pick);
+    }
+}
+
+using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
+                                             u64, u64, u64, u64, u64, u64, u64, u64, u64, u64);
+
+// In place of the game's "add a line of text to a menu". Passes on what may be stack arguments,
+// as Offline Versus does.
+PS4_SYSV_ABI u64 OnAddText(u64 menu, u32 id, u64 group, const char* text, const float* position,
+                           u64 r9, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h, u64 i,
+                           u64 j, u64 k) {
+    const u64 result = Guest<AddTextFunction>(AddTextOffline)(menu, id, group, text, position, r9,
+                                                              a, b, c, d, e, f, g, h, i, j, k);
+    // The VS MODE menu's last stock row; Offline Versus puts its own 30 below, ours goes under it.
+    if (id == LastStockRow && u32(group) == 0 && text && position && position[0] == -1365.0f &&
+        position[1] == 312.0f) {
+        if (Guest<PS4_SYSV_ABI u64 (*)(u64, u32)>(FindText)(menu, SplitRow)) {
+            LOG_WARNING(Core, "Godzilla split screen: the menu already has a text {}", SplitRow);
+        }
+        alignas(16) const float ours[4]{position[0], 252.0f, position[2], position[3]};
+        Guest<AddTextFunction>(AddText)(menu, SplitRow, group, "Split Screen", ours, r9, a, b, c, d,
+                                        e, f, g, h, i, j, k);
+    }
+    return result;
 }
 
 class Stub {
@@ -278,6 +473,13 @@ enum SiteId : u32 {
     StickY2,
     EndFrameQueued,
     EndFrameRun,
+    VsMenuInput,
+    SelectInput,
+    AddTextLine,
+    ChooseRow,
+    LastRow,
+    RowCount,
+    RowHelp,
     SiteCount,
 };
 
@@ -296,6 +498,15 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x4a14e7, 5, true,  {0xe8, 0x04, 0xa9, 0x0c, 0x00}, 5},
     {0x615d01, 6, true,  {0xc7, 0x02, 0x17, 0x00, 0x00, 0x00}, 6},
     {0x5f3412, 5, true,  {0xe8, 0x89, 0x2f, 0x05, 0x00}, 5},
+    {0x431f29, 5, true,  {0xe8, 0x52, 0xb6, 0xfe, 0xff}, 5},
+    {0x41faf9, 5, true,  {0xe8, 0x82, 0xda, 0xff, 0xff}, 5},
+    // From here on Offline Versus' code.
+    {0x43efd0, 5, false, {0xe9, 0xeb, 0x5c, 0x2a, 0x00, 0x90}, 6},
+    {0x4329d3, 5, false, {0xe9, 0x18, 0xcb, 0xfe, 0xff}, 5},
+    // Immediates: the menu's rows, and the help text for rows past the stock three.
+    {0x4330ba, 0, false, {0xb9, 0x03, 0x00, 0x00, 0x00}, 5},
+    {0x4333da, 0, false, {0x83, 0xf9, 0x04}, 3},
+    {0x41f585, 0, false, {0x83, 0xf9, 0x03, 0x75, 0x0a}, 5},
 }};
 // clang-format on
 
@@ -361,6 +572,27 @@ void Emit(SiteId id, Stub& stub) {
         stub.Put({0x89, 0x01});                       // mov [rcx], eax
         stub.Jump(EndFrame);
         return;
+    case VsMenuInput:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnVsMenuInput));
+    case SelectInput:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnSelectInput));
+    case AddTextLine:
+        // movabs rax, OnAddText; jmp rax: the caller's stack arguments stay where they are
+        stub.Put({0x48, 0xb8}).Pointer(reinterpret_cast<const void*>(&OnAddText));
+        stub.Put({0xff, 0xe0});
+        return;
+    case ChooseRow:
+        stub.Put({0x83, 0xfa, u8(SplitRow), 0x0f, 0x85}); // cmp edx, SplitRow; jne
+        stub.Rel32(g_image + (0x41f4f0 - LinkBase));      // Offline Versus' handler
+        stub.Call(reinterpret_cast<const void*>(&OnSplitRow));
+        stub.Put({0x84, 0xc0, 0x0f, 0x85});          // test al, al; jnz
+        stub.Rel32(g_image + (0x7049ba - LinkBase)); // Offline Versus' mode list
+        stub.Jump(0x4337a3);                         // the end of the menu's update
+        return;
+    case LastRow:
+    case RowCount:
+    case RowHelp:
+        return;
     default:
         stub.ok = false;
     }
@@ -376,6 +608,15 @@ Layout ReadLayout() {
 }
 
 } // namespace
+
+Prompt GetPrompt() {
+    std::scoped_lock lock{g_prompt_mutex};
+    // A menu that is on screen asks every frame.
+    if (std::chrono::steady_clock::now() - g_prompt_time > std::chrono::milliseconds(300)) {
+        return {};
+    }
+    return g_prompt;
+}
 
 bool MayBeUsed() {
     return ReadLayout() != Layout::Off;
@@ -435,8 +676,11 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     for (u32 i = 0; i < SiteCount; ++i) {
         std::memcpy(code + (Sites[i].address - LinkBase), replacements[i].data(), Sites[i].bytes);
     }
+    code[Sites[LastRow].address - LinkBase + 1] = SplitRow;
+    code[Sites[RowCount].address - LinkBase + 2] = SplitRow + 1;
+    code[Sites[RowHelp].address - LinkBase + 3] = 0x72; // jne -> jb
     g_layout = layout;
-    *message = "split screen: ready (connect two controllers and start an Offline VS match)";
+    *message = "split screen: ready (VS MODE - Split Screen)";
     return true;
 }
 
