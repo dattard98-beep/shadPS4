@@ -1,0 +1,457 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <array>
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <string_view>
+
+#include <fmt/format.h>
+
+#include "common/logging/log.h"
+#include "core/godzilla/split_screen.h"
+
+namespace Core::Godzilla::SplitScreen {
+
+namespace {
+
+// Addresses in the 01.01 executable, as linked at 0x400000.
+constexpr u64 LinkBase = 0x400000;
+
+// Functions.
+constexpr u64 SpawnTask = 0x57d090;
+constexpr u64 GetTask = 0x57cf90;
+constexpr u64 AddCamera = 0x496c30;
+constexpr u64 SelectCamera = 0x496d20;
+constexpr u64 UpdateFrame = 0x577eb0;
+constexpr u64 DrawFrame = 0x578550;
+constexpr u64 EndFrame = 0x6463a0;
+constexpr u64 StickX = 0x56bdd0;
+constexpr u64 StickY = 0x56bdf0;
+
+// Data.
+constexpr u64 Players = 0xac08a0;      // kaiju*[4]
+constexpr u64 BattleCamera = 0xac0898; // the camera the rest of the game talks to
+constexpr u64 CameraListBegin = 0xac0900;
+constexpr u64 CameraListEnd = 0xac0908;
+constexpr u64 CameraSelected = 0xac0918;
+constexpr u64 Online = 0xac3350;
+constexpr u64 Pad2Handle = 0xe183e0 + 0xf310;
+constexpr u64 OfflineVersusMatch = 0xf3eb98; // Offline Versus 0.2: a match is on
+
+constexpr u32 BattleCameraTask = 0x601;
+
+// Offsets in a battle camera.
+constexpr u64 CameraTarget = 0x970;
+constexpr u64 CameraFlags = 0x1c8; // bit 0: not drawn
+constexpr u64 LensDirty = 0x560 + 0x3b0;
+constexpr u64 LensAspect = 0x560 + 0x3b8;
+constexpr u64 LensAspectUsed = 0x560 + 0x40 + 0x29c;
+
+u8* g_image = nullptr; // what is at LinkBase
+Layout g_layout = Layout::Off;
+
+// Written on the game's main thread, read there and by the stubs.
+u64 g_second_camera = 0;
+s32 g_second_index = 0;
+s32 g_draw_view = FullScreen;
+bool g_active = false;
+bool g_was_active = false;
+
+// Written by a stub on the game's render thread, read there.
+s32 g_flip_view = FullScreen;
+
+std::array<std::atomic<s32>, 16> g_buffer_views{};
+
+template <typename T>
+T& At(u64 address) {
+    return *reinterpret_cast<T*>(g_image + (address - LinkBase));
+}
+
+template <typename T>
+T& Field(u64 object, u64 offset) {
+    return *reinterpret_cast<T*>(object + offset);
+}
+
+template <typename Function>
+Function Guest(u64 address) {
+    return reinterpret_cast<Function>(g_image + (address - LinkBase));
+}
+
+void Select(s32 index) {
+    Guest<PS4_SYSV_ABI void (*)(s32)>(SelectCamera)(index);
+}
+
+bool Wanted() {
+    return g_layout != Layout::Off && At<s32>(Online) == 0 && At<u8>(OfflineVersusMatch) != 0 &&
+           At<s32>(Pad2Handle) >= 0;
+}
+
+// The camera list belongs to the battle: when it goes, so did our camera.
+bool SecondCameraListed() {
+    if (!g_second_camera) {
+        return false;
+    }
+    const u64 begin = At<u64>(CameraListBegin);
+    const u64 end = At<u64>(CameraListEnd);
+    const u64 entry = begin + u64(g_second_index) * 16;
+    if (!begin || entry + 16 > end || *reinterpret_cast<u64*>(entry) != g_second_camera) {
+        g_second_camera = 0;
+        return false;
+    }
+    return true;
+}
+
+void SetAspect(u64 camera, float aspect) {
+    if (Field<float>(camera, LensAspect) != aspect ||
+        Field<float>(camera, LensAspectUsed) != aspect) {
+        Field<float>(camera, LensAspect) = aspect;
+        Field<u8>(camera, LensDirty) = 1;
+    }
+}
+
+// Before the game steps: pick the camera for this frame, so that all that is worked out for the
+// active camera (markers, billboards) and the picture agree.
+PS4_SYSV_ABI void OnUpdate() {
+    g_active = false;
+    g_draw_view = FullScreen;
+    if (!SecondCameraListed()) {
+        return;
+    }
+    const u64 first = At<u64>(BattleCamera);
+    const s32 selected = At<s32>(CameraSelected);
+    const bool ours = selected == 0 || selected == g_second_index;
+    if (!first || first == g_second_camera) {
+        return;
+    }
+    g_active = ours && Wanted() && At<u64>(Players + 8) != 0 &&
+               Field<u64>(g_second_camera, CameraTarget) != 0 &&
+               Field<u64>(first, CameraTarget) != 0;
+    if (g_active != g_was_active) {
+        LOG_INFO(Core, "Godzilla split screen: {}", g_active ? "two views" : "one view");
+        g_was_active = g_active;
+    }
+    if (!g_active) {
+        if (selected == g_second_index) {
+            Select(0);
+        }
+        SetAspect(first, 16.0f / 9.0f);
+        return;
+    }
+    static s32 turn = 0;
+    turn ^= 1;
+    Select(turn ? g_second_index : 0);
+    // A camera that is not drawn ignores its player's stick: let both listen while they update.
+    Field<u32>(first, CameraFlags) &= ~1u;
+    Field<u32>(g_second_camera, CameraFlags) &= ~1u;
+    const float aspect = g_layout == Layout::Fill ? 8.0f / 9.0f : 16.0f / 9.0f;
+    SetAspect(first, aspect);
+    SetAspect(g_second_camera, aspect);
+    g_draw_view = turn;
+}
+
+// Before the game draws: only this frame's camera.
+PS4_SYSV_ABI void OnDraw() {
+    if (!g_active) {
+        return;
+    }
+    // The step may have ended the battle or cut to another camera.
+    const s32 selected = At<s32>(CameraSelected);
+    if (!SecondCameraListed() || At<u64>(BattleCamera) == 0 ||
+        (selected != 0 && selected != g_second_index)) {
+        g_active = false;
+        g_draw_view = FullScreen;
+        if (g_second_camera) {
+            Select(selected);
+        }
+        return;
+    }
+    Select(g_draw_view ? g_second_index : 0);
+}
+
+// In place of the battle's "select camera 0", after it has listed its own cameras.
+PS4_SYSV_ABI void OnBattleStart() {
+    Select(0);
+    g_second_camera = 0;
+    if (!Wanted()) {
+        LOG_INFO(Core,
+                 "Godzilla split screen: not used in this battle (offline {}, Offline Versus "
+                 "match {}, controller 2 {})",
+                 At<s32>(Online) == 0, At<u8>(OfflineVersusMatch) != 0, At<s32>(Pad2Handle) >= 0);
+        return;
+    }
+    const u64 first = At<u64>(BattleCamera);
+    const auto handle = Guest<PS4_SYSV_ABI u32 (*)(u32, u32, u32, u32, u64, u64, u64)>(SpawnTask)(
+        BattleCameraTask, 0, 0xffffffff, 0, 0, 0, 0);
+    const u64 second = Guest<PS4_SYSV_ABI u64 (*)(u32)>(GetTask)(handle);
+    At<u64>(BattleCamera) = first; // the constructor takes this place
+    if (!second || second == first) {
+        LOG_ERROR(Core, "Godzilla split screen: the second camera was not created");
+        Select(0);
+        return;
+    }
+    Guest<PS4_SYSV_ABI void (*)(u64)>(AddCamera)(second);
+    g_second_index = s32((At<u64>(CameraListEnd) - At<u64>(CameraListBegin)) / 16) - 1;
+    g_second_camera = second;
+    Select(0);
+    LOG_INFO(Core, "Godzilla split screen: second camera created (number {})", g_second_index);
+}
+
+// In place of 0x49b2f0: who plays this kaiju. 0: its controller, 1: the CPU.
+PS4_SYSV_ABI void OnPickControl(u64 control) {
+    const u64 kaiju = Field<u64>(control, 0x70);
+    const u32 player = Field<u32>(kaiju, 0x704);
+    const bool human = player == 0 || At<s32>(Online) != 0 || (player == 1 && Wanted());
+    Field<u32>(control, 0xa0) = human ? 0 : 1;
+    if (player == 1) {
+        LOG_INFO(Core, "Godzilla split screen: player 2 is {}", human ? "a person" : "the CPU");
+    }
+}
+
+class Stub {
+public:
+    explicit Stub(u8* at) : start{at}, p{at} {}
+
+    Stub& Put(std::initializer_list<u8> bytes) {
+        for (const u8 b : bytes) {
+            *p++ = b;
+        }
+        return *this;
+    }
+
+    Stub& Pointer(const void* value) {
+        const u64 v = reinterpret_cast<u64>(value);
+        std::memcpy(p, &v, 8);
+        p += 8;
+        return *this;
+    }
+
+    Stub& Call(const void* function) { // movabs rax, function; call rax
+        Put({0x48, 0xb8});
+        Pointer(function);
+        return Put({0xff, 0xd0});
+    }
+
+    Stub& Rel32(const u8* target) {
+        const s64 rel = target - (p + 4);
+        ok = ok && rel >= std::numeric_limits<s32>::min() && rel <= std::numeric_limits<s32>::max();
+        const s32 v = static_cast<s32>(rel);
+        std::memcpy(p, &v, 4);
+        p += 4;
+        return *this;
+    }
+
+    Stub& Jump(u64 address) {
+        Put({0xe9});
+        return Rel32(g_image + (address - LinkBase));
+    }
+
+    u8* start;
+    u8* p;
+    bool ok = true;
+};
+
+struct Site {
+    u64 address;
+    u32 bytes; // replaced: a jmp or call, then nops
+    bool call;
+    std::array<u8, 10> expected;
+    u32 expected_size;
+};
+
+constexpr u32 StubBytes = 64;
+
+enum SiteId : u32 {
+    Update1,
+    Update2,
+    Draw1,
+    Draw2,
+    PickControl,
+    BattleStart,
+    PickTarget,
+    StickX1,
+    StickY1,
+    StickX2,
+    StickY2,
+    EndFrameQueued,
+    EndFrameRun,
+    SiteCount,
+};
+
+// clang-format off
+constexpr std::array<Site, SiteCount> Sites{{
+    {0x578793, 5, true,  {0xe8, 0x18, 0xf7, 0xff, 0xff}, 5},
+    {0x578813, 5, true,  {0xe8, 0x98, 0xf6, 0xff, 0xff}, 5},
+    {0x57879b, 5, true,  {0xe8, 0xb0, 0xfd, 0xff, 0xff}, 5},
+    {0x57881b, 5, true,  {0xe8, 0x30, 0xfd, 0xff, 0xff}, 5},
+    {0x49b2f0, 5, false, {0x48, 0x8b, 0x47, 0x70, 0x83, 0xb8, 0x04, 0x07}, 8},
+    {0x49fbc6, 5, true,  {0xe8, 0x55, 0x71, 0xff, 0xff}, 5},
+    {0x4a00c9, 7, false, {0x48, 0x8d, 0x05, 0xd0, 0x07, 0x62, 0x00}, 7},
+    {0x4a1214, 6, false, {0x31, 0xff, 0x48, 0x83, 0xc4, 0x08}, 6},
+    {0x4a1264, 6, false, {0x31, 0xff, 0x48, 0x83, 0xc4, 0x08}, 6},
+    {0x4a12b7, 5, true,  {0xe8, 0x14, 0xab, 0x0c, 0x00}, 5},
+    {0x4a14e7, 5, true,  {0xe8, 0x04, 0xa9, 0x0c, 0x00}, 5},
+    {0x615d01, 6, true,  {0xc7, 0x02, 0x17, 0x00, 0x00, 0x00}, 6},
+    {0x5f3412, 5, true,  {0xe8, 0x89, 0x2f, 0x05, 0x00}, 5},
+}};
+// clang-format on
+
+// Offline Versus 0.2 calls its own code here where the game calls 0x57d1e0.
+constexpr u64 OfflineVersusAt = 0x4a7985;
+constexpr std::array<u8, 5> OfflineVersusCode{0xe8, 0x4a, 0xd5, 0x25, 0x00};
+
+void HostThenJump(Stub& stub, const void* function, u64 next) {
+    stub.Put({0x57}).Call(function).Put({0x5f}).Jump(next); // push rdi; ...; pop rdi
+}
+
+void HostOnly(Stub& stub, const void* function) {
+    // sub rsp, 8; call; add rsp, 8; ret
+    stub.Put({0x48, 0x83, 0xec, 0x08}).Call(function).Put({0x48, 0x83, 0xc4, 0x08, 0xc3});
+}
+
+// edi = the controller of the camera in rbx: 1 for the second camera, else 0.
+void PadOfCamera(Stub& stub) {
+    stub.Put({0x31, 0xff});                                     // xor edi, edi
+    stub.Put({0x48, 0xb8}).Pointer(&g_second_camera);           // movabs rax, &g_second_camera
+    stub.Put({0x48, 0x39, 0x18}).Put({0x40, 0x0f, 0x94, 0xc7}); // cmp [rax], rbx; sete dil
+}
+
+void Emit(SiteId id, Stub& stub) {
+    switch (id) {
+    case Update1:
+    case Update2:
+        return HostThenJump(stub, reinterpret_cast<const void*>(&OnUpdate), UpdateFrame);
+    case Draw1:
+    case Draw2:
+        return HostThenJump(stub, reinterpret_cast<const void*>(&OnDraw), DrawFrame);
+    case PickControl:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnPickControl));
+    case BattleStart:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnBattleStart));
+    case PickTarget:
+        // rax = the entry of Players that the camera in rbx follows
+        stub.Put({0x48, 0xb8}).Pointer(&g_second_camera); // movabs rax, &g_second_camera
+        stub.Put({0x48, 0x39, 0x18});                     // cmp [rax], rbx
+        stub.Put({0x48, 0x8d, 0x05}).Rel32(g_image + (Players - LinkBase)); // lea rax, [Players]
+        stub.Put({0x75, 0x04, 0x48, 0x83, 0xc0, 0x08});                     // jne +4; add rax, 8
+        stub.Jump(0x4a00d0);
+        return;
+    case StickX1:
+    case StickY1:
+        PadOfCamera(stub);
+        stub.Put({0x48, 0x83, 0xc4, 0x08}); // add rsp, 8
+        stub.Jump(id == StickX1 ? 0x4a121a : 0x4a126a);
+        return;
+    case StickX2:
+    case StickY2:
+        PadOfCamera(stub);
+        stub.Jump(id == StickX2 ? StickX : StickY);
+        return;
+    case EndFrameQueued:
+        stub.Put({0xc7, 0x02, 0x17, 0x00, 0x00, 0x00}); // mov dword [rdx], 0x17
+        stub.Put({0x48, 0xb8}).Pointer(&g_draw_view);   // movabs rax, &g_draw_view
+        stub.Put({0x8b, 0x00, 0x89, 0x42, 0x08, 0xc3}); // mov eax, [rax]; mov [rdx + 8], eax; ret
+        return;
+    case EndFrameRun:
+        stub.Put({0x8b, 0x42, 0x08});                 // mov eax, [rdx + 8]
+        stub.Put({0x48, 0xb9}).Pointer(&g_flip_view); // movabs rcx, &g_flip_view
+        stub.Put({0x89, 0x01});                       // mov [rcx], eax
+        stub.Jump(EndFrame);
+        return;
+    default:
+        stub.ok = false;
+    }
+}
+
+Layout ReadLayout() {
+    const char* text = std::getenv("GZ_SPLIT");
+    const std::string_view value = text ? text : "";
+    if (value == "0" || value == "off") {
+        return Layout::Off;
+    }
+    return value == "box" ? Layout::Box : Layout::Fill;
+}
+
+} // namespace
+
+bool MayBeUsed() {
+    return ReadLayout() != Layout::Off;
+}
+
+Layout GetLayout() {
+    return g_layout;
+}
+
+bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string* message) {
+    for (auto& view : g_buffer_views) {
+        view.store(FullScreen, std::memory_order_relaxed);
+    }
+    const Layout layout = ReadLayout();
+    if (layout == Layout::Off) {
+        *message = "split screen: switched off (GZ_SPLIT)";
+        return false;
+    }
+    const u64 offline = OfflineVersusAt - LinkBase;
+    if (offline + OfflineVersusCode.size() > size ||
+        std::memcmp(code + offline, OfflineVersusCode.data(), OfflineVersusCode.size()) != 0) {
+        *message = "split screen: needs the Offline Versus 0.2 patch, which is not on";
+        return false;
+    }
+    for (const auto& site : Sites) {
+        const u64 at = site.address - LinkBase;
+        if (at + site.expected_size > size ||
+            std::memcmp(code + at, site.expected.data(), site.expected_size) != 0) {
+            *message = fmt::format("split screen: the code at {:#x} is not as expected (another "
+                                   "patch or game version); not used",
+                                   site.address);
+            return false;
+        }
+    }
+    u8* stubs = allocate(u64(SiteCount) * StubBytes);
+    if (!stubs) {
+        *message = "split screen: no room for its code";
+        return false;
+    }
+    g_image = code;
+    std::array<std::array<u8, 8>, SiteCount> replacements{};
+    for (u32 i = 0; i < SiteCount; ++i) {
+        const auto& site = Sites[i];
+        Stub stub{stubs + i * StubBytes};
+        Emit(static_cast<SiteId>(i), stub);
+        const s64 rel = stub.start - (code + (site.address - LinkBase) + 5);
+        if (!stub.ok || stub.p - stub.start > StubBytes || rel < std::numeric_limits<s32>::min() ||
+            rel > std::numeric_limits<s32>::max()) {
+            *message = "split screen: its code is out of the game's reach";
+            return false;
+        }
+        const s32 rel32 = static_cast<s32>(rel);
+        replacements[i].fill(0x90);
+        replacements[i][0] = site.call ? 0xe8 : 0xe9;
+        std::memcpy(&replacements[i][1], &rel32, 4);
+    }
+    for (u32 i = 0; i < SiteCount; ++i) {
+        std::memcpy(code + (Sites[i].address - LinkBase), replacements[i].data(), Sites[i].bytes);
+    }
+    g_layout = layout;
+    *message = "split screen: ready (connect two controllers and start an Offline VS match)";
+    return true;
+}
+
+void OnFlipQueued(u32 buffer) {
+    if (buffer < g_buffer_views.size()) {
+        const bool half = g_layout != Layout::Off && (g_flip_view == 0 || g_flip_view == 1);
+        g_buffer_views[buffer].store(half ? g_flip_view : FullScreen, std::memory_order_release);
+    }
+}
+
+s32 ViewOfBuffer(s32 buffer) {
+    if (g_layout == Layout::Off || buffer < 0 || u32(buffer) >= g_buffer_views.size()) {
+        return FullScreen;
+    }
+    return g_buffer_views[buffer].load(std::memory_order_acquire);
+}
+
+} // namespace Core::Godzilla::SplitScreen

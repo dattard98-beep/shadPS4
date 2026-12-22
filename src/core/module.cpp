@@ -18,6 +18,7 @@
 #include "core/godzilla/label_wait.h"
 #include "core/godzilla/mirror_patch.h"
 #include "core/godzilla/skin_select.h"
+#include "core/godzilla/split_screen.h"
 #include "core/libraries/error_codes.h"
 #include "core/loader/dwarf.h"
 #include "core/memory.h"
@@ -163,6 +164,13 @@ void Module::ApplyGodzillaMirrorPatch() {
         } else {
             LOG_WARNING(Core_Linker, "Godzilla: {}", message);
         }
+        Core::Godzilla::SplitScreen::Apply(
+            code, phdr.p_filesz,
+            [this](u64 size) {
+                return AllocateTrampolineMemory(reinterpret_cast<void*>(base_virtual_addr), size);
+            },
+            &message);
+        LOG_INFO(Core_Linker, "Godzilla: {}", message);
 #endif
         return;
     }

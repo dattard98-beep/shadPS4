@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <condition_variable>
 
 #include "core/libraries/videoout/buffer.h"
@@ -36,6 +37,7 @@ struct Frame {
     u64 ready_tick;
     bool is_hdr{false};
     u8 id{};
+    s32 split_view{-1}; // Godzilla split screen: 0 or 1, the half it is for; -1: full screen
 
     ImTextureID imgui_texture;
 };
@@ -108,6 +110,8 @@ private:
 
     void SetExpectedGameSize(s32 width, s32 height);
 
+    void HoldSplitFrame(Frame* frame);
+
 private:
     float expected_ratio{1920.0 / 1080.0f};
     u32 expected_frame_width{1920};
@@ -131,6 +135,9 @@ private:
     std::vector<Frame> present_frames;
     std::queue<Frame*> free_queue;
     Frame* last_submit_frame;
+    // Split screen: the newest frame of each view, kept out of free_queue while it is shown.
+    // Present thread only.
+    std::array<Frame*, 2> split_frames{};
     std::mutex free_mutex;
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;

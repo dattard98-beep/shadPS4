@@ -9,6 +9,7 @@
 #include "core/debug_state.h"
 #include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
+#include "core/godzilla/split_screen.h"
 #include "core/libraries/system/systemservice.h"
 #include "imgui/friends_layer.h"
 #include "imgui/invitation_prompt_layer.h"
@@ -470,7 +471,9 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
       swapchain{instance, window}, runtime{instance, draw_scheduler},
       rasterizer{std::make_unique<Rasterizer>(instance, draw_scheduler, runtime, liverpool)},
       texture_cache{rasterizer->GetTextureCache()} {
-    const u32 num_images = swapchain.GetImageCount();
+    // Split screen keeps up to two frames on screen.
+    const u32 num_images =
+        swapchain.GetImageCount() + (Core::Godzilla::SplitScreen::MayBeUsed() ? 2 : 0);
     const vk::Device device = instance.GetDevice();
 
     // Create presentation frames.
@@ -842,9 +845,13 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
 
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
     // Free the frame for reuse
-    const auto free_frame = [&] {
+    const auto free_frame = [&](bool shown) {
         if (!is_reusing_frame) {
             last_submit_frame = frame;
+            if (shown && (frame->split_view >= 0 || split_frames[0] || split_frames[1])) {
+                HoldSplitFrame(frame);
+                return;
+            }
             std::scoped_lock fl{free_mutex};
             free_queue.push(frame);
             free_cv.notify_one();
@@ -861,7 +868,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
-            free_frame();
+            free_frame(false);
             return;
         }
     }
@@ -978,8 +985,31 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                     static_cast<float>(imgRect.extent.height),
                 };
 
-                ImGui::SetCursorPos(ImGui::GetCursorStartPos() + offset);
-                ImGui::Image(game_texture, size);
+                if (frame->split_view >= 0 && !Libraries::SystemService::IsSplashVisible()) {
+                    // This frame in its half, the newest frame of the other view in the other.
+                    const bool box = Core::Godzilla::SplitScreen::GetLayout() ==
+                                     Core::Godzilla::SplitScreen::Layout::Box;
+                    const float gap = 2.0f;
+                    ImVec2 half{(size.x - gap) * 0.5f, size.y};
+                    float top = 0.0f;
+                    if (box) {
+                        half.y = size.y * 0.5f;
+                        top = size.y * 0.25f;
+                    }
+                    for (s32 view = 0; view < 2; ++view) {
+                        const Frame* shown =
+                            view == frame->split_view ? frame : split_frames[view];
+                        if (!shown) {
+                            continue;
+                        }
+                        const ImVec2 at{offset.x + view * (half.x + gap), offset.y + top};
+                        ImGui::SetCursorPos(ImGui::GetCursorStartPos() + at);
+                        ImGui::Image(shown->imgui_texture, half);
+                    }
+                } else {
+                    ImGui::SetCursorPos(ImGui::GetCursorStartPos() + offset);
+                    ImGui::Image(game_texture, size);
+                }
 
                 if (EmulatorSettings.IsNullGPU()) {
                     Core::Devtools::Layer::DrawNullGpuNotice();
@@ -1081,10 +1111,44 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         }
     }
 
-    free_frame();
+    free_frame(true);
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
     }
+}
+
+// Takes a frame that was just shown and frees those that are no longer on screen.
+void Presenter::HoldSplitFrame(Frame* frame) {
+    std::array<Frame*, 3> done{};
+    size_t count = 0;
+    if (frame->split_view >= 0) {
+        Frame*& held = split_frames[frame->split_view];
+        if (held && held != frame) {
+            done[count++] = held;
+        }
+        held = frame;
+    } else {
+        for (Frame*& held : split_frames) {
+            if (held && held != frame) {
+                done[count++] = held;
+            }
+            held = nullptr;
+        }
+        done[count++] = frame;
+    }
+    if (count == 0) {
+        return;
+    }
+    // A held frame was last read by the presentation before this one, the other view's, which its
+    // own fence knows nothing about.
+    if (const u64 tick = present_scheduler.CurrentTick(); tick > 2) {
+        present_scheduler.Wait(tick - 2);
+    }
+    std::scoped_lock lock{free_mutex};
+    for (size_t i = 0; i < count; ++i) {
+        free_queue.push(done[i]);
+    }
+    free_cv.notify_one();
 }
 
 Frame* Presenter::GetRenderFrame() {
@@ -1099,6 +1163,7 @@ Frame* Presenter::GetRenderFrame() {
         frame = free_queue.front();
         free_queue.pop();
     }
+    frame->split_view = -1;
 
     const vk::Device device = instance.GetDevice();
     vk::Result result{};
