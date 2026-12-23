@@ -18,8 +18,8 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "core/godzilla/mod_fighters.h"
 #include "core/godzilla/split_screen.h"
-#include "core/godzilla/ultima.h"
 #include "core/godzilla/weather.h"
 #include "core/godzilla/weather_ground.h"
 #include "core/godzilla/weather_sky.h"
@@ -93,8 +93,9 @@ Kind g_kind = Kind::Clear;
 u32 g_seed = 0;
 u32 g_steps = 0;
 bool g_in_battle = false;
-bool g_mist = false; // Godzilla Ultima's, with any weather
-u32 g_mist_from = 0; // step
+Kind g_rolled = Kind::Clear; // before a fighter brought another one
+bool g_mist = false;         // Godzilla Ultima's, with any weather
+u32 g_mist_from = 0;         // step
 
 // The look as the game has it, and as this last wrote it.
 std::array<float, LookValues> g_source{};
@@ -377,9 +378,9 @@ void Publish(float strength, float light, float mist) {
     g_view_times[index] = std::chrono::steady_clock::now();
 }
 
-// Whether Ultima fights. Which files were read is known when the battle begins, the fighters are
-// not there until it runs.
-void LookForUltima() {
+// Whether mods fight that bring their own weather. Which files were read is known when the battle
+// begins, the fighters are not there until it runs.
+void LookForMods() {
     std::array<u32, 4> numbers{};
     if (g_steps > 0) {
         for (u32 i = 0; i < numbers.size(); ++i) {
@@ -388,14 +389,20 @@ void LookForUltima() {
             numbers[i] = pick ? Field<u16>(pick, 0) : 0;
         }
     }
-    const bool mist = Ultima::IsThere(numbers);
-    if (mist == g_mist) {
+    const bool mist = ModFighters::IsThere(ModFighters::Who::Ultima, numbers);
+    const bool snowstorm = ModFighters::IsThere(ModFighters::Who::SnowGoji, numbers);
+    const Kind kind = snowstorm ? Kind::Snowstorm : g_rolled;
+    if (mist == g_mist && kind == g_kind) {
         return;
     }
+    if (mist != g_mist) {
+        g_mist_from = g_steps;
+    }
     g_mist = mist;
-    g_mist_from = g_steps;
-    LOG_INFO(Core, "Godzilla weather: red mist {} (fighters {} {} {} {})",
-             mist ? "of Godzilla Ultima" : "off", numbers[0], numbers[1], numbers[2], numbers[3]);
+    g_kind = kind;
+    LOG_INFO(Core, "Godzilla weather: {}{}{} (fighters {} {} {} {})", Name(kind),
+             snowstorm ? " of Snow Goji" : "", mist ? ", red mist of Godzilla Ultima" : "",
+             numbers[0], numbers[1], numbers[2], numbers[3]);
 }
 
 // A battle begins; its stage is chosen and, online, its seed is set.
@@ -411,12 +418,13 @@ PS4_SYSV_ABI void OnBattleStart() {
     }
     // A fixed weather would differ from the other player's.
     g_kind = g_choice == Choice::Fixed && !online ? g_fixed : Roll(g_seed, stage);
+    g_rolled = g_kind;
     g_steps = 0;
     g_in_battle = true;
     LOG_INFO(Core, "Godzilla weather: {} (stage {}, {}, seed {:#x})", Name(g_kind), stage,
              online ? "online" : "offline", g_seed);
     g_mist = false;
-    LookForUltima();
+    LookForMods();
 }
 
 // Online, all players are there and the fight begins on every PC at once.
@@ -429,7 +437,7 @@ PS4_SYSV_ABI void OnOnlineStart() {
 PS4_SYSV_ABI void OnStageStep(u64 stage) {
     ++g_steps;
     if (g_in_battle && g_steps <= 600 && g_steps % 30 == 0) {
-        LookForUltima();
+        LookForMods();
     }
     const Lightning lightning = g_in_battle ? FindLightning() : Lightning{};
     if (lightning.since == 0) {
@@ -465,7 +473,7 @@ PS4_SYSV_ABI void OnStageStep(u64 stage) {
 PS4_SYSV_ABI void OnLook() {
     if (g_in_battle && At<u64>(BattleTask) == 0) {
         g_in_battle = false;
-        Ultima::OnBattleEnd();
+        ModFighters::OnBattleEnd();
     }
     float* live = &At<float>(Look);
     if (!g_changed) {

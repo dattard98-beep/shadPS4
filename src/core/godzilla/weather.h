@@ -9,8 +9,8 @@
 // lightning are added to the game's sky shader (weather_sky.h), behind everything; wet ground,
 // puddles and snow to the shaders of the stages (weather_ground.h).
 //
-// With Godzilla Ultima, a mod, among the fighters there is red mist too, on top of any of them
-// (ultima.h).
+// Some mods bring their own (mod_fighters.h): with Godzilla Ultima there is red mist on top of any
+// of them, and with Snow Goji it is always a snowstorm, even if another one is set.
 //
 // Online, both PCs compute the fight from the same random seed, which the game sets before the
 // stage is loaded. The weather comes from that seed too, so both players see the same one; it
