@@ -5,7 +5,7 @@ name: Build and Release
 
 on:
   push:
-    branches-ignore: [Pre-release-shadPS4-*]
+    branches-ignore: [Pre-release-shadPS4-*, mac-build]
     paths-ignore:
       - "documents/**"
       - "**/*.md"
@@ -75,15 +75,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-26]
+        os: [windows-latest, ubuntu-latest]
         include:
           - os: windows-latest
             compiler_cxx: clang-cl
             compiler_c: clang-cl
           - os: ubuntu-latest
-            compiler_cxx: clang++
-            compiler_c: clang
-          - os: macos-26
             compiler_cxx: clang++
             compiler_c: clang
 
@@ -213,56 +210,6 @@ jobs:
         path: ${{github.workspace}}/build/shadPS4.pdb
         if-no-files-found: warn
 
-  macos-sdl:
-    runs-on: macos-26
-    needs: get-info
-    steps:
-    - uses: actions/checkout@v6
-      with:
-        submodules: recursive
-
-    - name: Setup latest Xcode
-      uses: maxim-lobanov/setup-xcode@v1
-      with:
-        xcode-version: latest
-
-    - name: Install Build Dependencies
-      run: |
-        brew install cmake meson pkg-config llvm spirv-tools spirv-llvm-translator
-        pip3 install --break-system-packages mako packaging pyyaml
-
-    - name: Cache CMake Configuration
-      uses: actions/cache@v5
-      env:
-          cache-name: ${{ runner.os }}-sdl-cache-cmake-configuration
-      with:
-          path: |
-            ${{github.workspace}}/build
-          key: ${{ env.cache-name }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/**') }}
-          restore-keys: |
-            ${{ env.cache-name }}-
-
-    - name: Print CPU Info
-      run: sysctl hw machdep.cpu
-
-    - name: Configure CMake
-      run: cmake --fresh -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON
-
-    - name: Build
-      run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --parallel $(sysctl -n hw.ncpu)
-
-    - name: Package and Upload macOS SDL artifact
-      run: |
-        mkdir upload
-        mv ${{github.workspace}}/build/shadps4 upload
-        mv ${{github.workspace}}/build/libvulkan.dylib upload
-        mv ${{github.workspace}}/build/libvulkan_kosmickrisp.dylib upload
-        mv ${{github.workspace}}/build/kosmickrisp_mesa_icd.json upload
-    - uses: actions/upload-artifact@v7
-      with:
-        name: shadps4-macos-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
-        path: upload/
-
   linux-sdl:
     runs-on: ubuntu-24.04
     needs: get-info
@@ -368,7 +315,7 @@ jobs:
 
   pre-release:
     if: github.ref == 'refs/heads/main' && github.repository == 'shadps4-emu/shadPS4' && github.event_name == 'push'
-    needs: [get-info, windows-sdl, macos-sdl, linux-sdl]
+    needs: [get-info, windows-sdl, linux-sdl]
     runs-on: ubuntu-latest
     steps:
     - name: Download all artifacts
