@@ -41,15 +41,29 @@ constexpr u32 LastMonster = 99;
 struct Opened {
     u32 monster;
     Who who;
+    Stay stay;
+    bool old; // of the battle before
 };
 
 std::mutex g_mutex;
 std::vector<Opened> g_opened;
-bool g_done = false; // with the battle they were for
+StayFunction g_stay = nullptr;
+
+std::string_view NameOf(std::string_view path) {
+    return path.substr(path.find_last_of('/') + 1);
+}
+
+// Another file is loaded: those of the battle before that made room for it are gone.
+void ForgetOld(Stay stay) {
+    // With a new run everything is loaded again.
+    std::erase_if(g_opened, [stay](const Opened& opened) {
+        return opened.old && (stay == Stay::Run || opened.stay == Stay::Stage);
+    });
+}
 
 // "chNNx_00.pac": the number of the monster, or 0.
 u32 MonsterOf(std::string_view path) {
-    const std::string_view name = path.substr(path.find_last_of('/') + 1);
+    const std::string_view name = NameOf(path);
     const auto digit = [](char c) { return c >= '0' && c <= '9'; };
     if (name.size() != 12 || !name.starts_with("ch") || !name.ends_with("_00.pac") ||
         !digit(name[2]) || !digit(name[3]) || name[4] < 'a' || name[4] > 'z') {
@@ -97,8 +111,13 @@ Who Identify(const std::filesystem::path& file) {
 }
 
 void OnFileOpened(std::string_view guest_path, const std::filesystem::path& file) {
+    const std::string_view name = NameOf(guest_path);
     const u32 monster = MonsterOf(guest_path);
     if (monster == 0) {
+        if (name.starts_with("map") && name.ends_with(".pac")) {
+            std::scoped_lock lock{g_mutex};
+            ForgetOld(Stay::Stage);
+        }
         return;
     }
     // Looked at once, unless it is another file by now.
@@ -123,18 +142,23 @@ void OnFileOpened(std::string_view guest_path, const std::filesystem::path& file
             LOG_INFO(Core, "{} is in {}", mod->name, guest_path);
         }
     }
-    if (g_done) {
-        g_opened.clear();
-        g_done = false;
-    }
+    const Stay stay = g_stay ? g_stay(name) : Stay::Stage;
+    ForgetOld(stay);
     if (g_opened.size() < 64) {
-        g_opened.push_back({monster, it->second.who});
+        g_opened.push_back({monster, it->second.who, stay, false});
     }
 }
 
 void OnBattleEnd() {
     std::scoped_lock lock{g_mutex};
-    g_done = true;
+    for (Opened& opened : g_opened) {
+        opened.old = true;
+    }
+}
+
+void SetStayFunction(StayFunction function) {
+    std::scoped_lock lock{g_mutex};
+    g_stay = function;
 }
 
 bool IsThere(Who who, const std::array<u32, 4>& fighters) {

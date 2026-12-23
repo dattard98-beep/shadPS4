@@ -39,7 +39,8 @@ constexpr u64 BattleSeed = 0xb9aa10 + 0x2794e8;
 constexpr u64 StageArea = 0xb9aa10 + 0x3f0;
 constexpr u64 StageVariant = StageArea + 4;
 constexpr u64 BattleTask = 0xac0890;
-constexpr u64 Fighters = 0xac08a0; // four
+constexpr u64 Fighters = 0xac08a0;   // four
+constexpr u64 PacsToLoad = 0xb9a960; // a list; its first is the one being read
 constexpr u64 ActiveCamera = 0xb9aa10 + 0x3e8;
 
 // The stage's look as it is handed to the materials, as floats.
@@ -370,6 +371,22 @@ void Publish(float strength, float light, float mist) {
     std::memcpy(view.projection.data(), &Field<float>(camera, CameraProjection),
                 sizeof(view.projection));
     g_view_times[index] = std::chrono::steady_clock::now();
+}
+
+// Called while the game's loader opens a file.
+ModFighters::Stay HowLongItStays(std::string_view name) {
+    constexpr u64 EntryName = 0x10;
+    constexpr u64 EntryGroup = 0x90; // 1: the player's kaiju, for all stages; 2: for this stage
+    const u64 list = At<u64>(PacsToLoad + 8);
+    const u64 entry = list ? Field<u64>(list, 0) : 0;
+    if (!entry || entry == list) {
+        return ModFighters::Stay::Stage;
+    }
+    const char* text = &Field<char>(entry, EntryName);
+    std::string_view loading{text, strnlen(text, 0x80)};
+    loading = loading.substr(loading.find_last_of('/') + 1);
+    return loading == name && Field<u16>(entry, EntryGroup) == 1 ? ModFighters::Stay::Run
+                                                                 : ModFighters::Stay::Stage;
 }
 
 // Whether mods fight that bring their own weather. Which files were read is known when the battle
@@ -744,6 +761,7 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         const u32 operand = Sites[i].target == 0 ? 3 : 1;
         std::memcpy(code + (Sites[i].address - LinkBase) + operand, &targets[i], 4);
     }
+    ModFighters::SetStayFunction(&HowLongItStays);
     WeatherMenu::SetPick(pick);
     std::string menu;
     WeatherMenu::Apply(code, size, allocate, &menu);
