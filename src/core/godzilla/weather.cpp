@@ -19,6 +19,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/godzilla/weather.h"
+#include "core/godzilla/weather_ground.h"
 #include "core/godzilla/weather_sky.h"
 #include "core/godzilla/weather_thunder.h"
 
@@ -156,9 +157,9 @@ constexpr Preset Presets[]{
     {},
     {{0.93f, 1.00f, 1.08f}, 0.30f, 0.80f, 0.78f, 20.0f, 620.0f, 0.15f, 0.82f, 0.5f, 0.85f, 1.6f, 0.80f, 0.45f, 80.0f},
     {{1.00f, 1.00f, 1.00f}, 0.40f, 1.10f, 0.86f, 10.0f, 430.0f, 0.35f, 0.95f, 0.6f, 0.95f, 2.0f, 0.95f, 0.30f, 60.0f},
-    {{0.96f, 1.00f, 1.06f}, 0.45f, 1.10f, 0.62f, 40.0f, 820.0f, 0.08f, 0.84f, 0.4f, 1.00f, 1.4f, 0.97f, 0.40f, 90.0f},
+    {{0.96f, 1.00f, 1.06f}, 0.45f, 1.10f, 0.80f, 20.0f, 560.0f, 0.20f, 0.88f, 0.5f, 1.00f, 1.6f, 0.95f, 0.40f, 90.0f},
     {{0.86f, 0.96f, 1.12f}, 0.16f, 0.42f, 0.84f, 20.0f, 560.0f, 0.15f, 0.93f, 0.7f, 0.75f, 1.6f, 0.62f, 0.60f, 60.0f},
-    {{0.94f, 1.00f, 1.07f}, 0.42f, 0.95f, 0.95f, 8.0f, 340.0f, 0.35f, 0.97f, 0.7f, 0.92f, 2.0f, 0.84f, 0.50f, 50.0f},
+    {{0.96f, 1.00f, 1.06f}, 0.45f, 1.10f, 0.84f, 20.0f, 490.0f, 0.22f, 0.90f, 0.5f, 1.00f, 1.6f, 0.93f, 0.55f, 60.0f},
 };
 // clang-format on
 
@@ -169,6 +170,23 @@ float Strength() {
     }
     const float t = std::min(float(g_steps) / StepsPerSecond / p.grow, 1.0f);
     return Lerp(p.first, 1.0f, t * t * (3.0f - 2.0f * t));
+}
+
+// What has come down so far, for the shaders of the stage: wet ground and puddles, or snow.
+u32 GroundAmounts() {
+    const float t = float(g_steps) / StepsPerSecond;
+    switch (g_kind) {
+    case Kind::Rain:
+        return Ground::Amounts(std::min(0.15f + t / 100.0f, 0.80f), 0.0f);
+    case Kind::Storm:
+        return Ground::Amounts(std::min(0.25f + t / 60.0f, 1.0f), 0.0f);
+    case Kind::Snow:
+        return Ground::Amounts(0.0f, std::min(0.10f + t / 240.0f, 0.80f));
+    case Kind::Snowstorm:
+        return Ground::Amounts(0.0f, std::min(0.15f + t / 110.0f, 1.0f));
+    default:
+        return 0;
+    }
 }
 
 // The battle is cut in slots of 5 seconds; a slot may hold one strike, which is a flash and a
@@ -361,10 +379,18 @@ PS4_SYSV_ABI void OnLook() {
             At<u8>(LookChanged) |= AllChanged;
             g_changed = false;
         }
+        // The shaders of the stage look for the amounts there at all times.
+        if (const float dry = Ground::Tag(live[Brightness], 0); dry != live[Brightness]) {
+            live[Brightness] = dry;
+            At<u8>(LookChanged) |= AllChanged;
+        }
         return;
     }
     const float flash = FindLightning().Stage();
     g_written = Change(g_source, strength, flash);
+    g_written[Brightness] = Ground::Tag(g_written[Brightness], GroundAmounts());
+    const u32 ticks = u32(float(g_steps) * Ground::TicksPerSecond / StepsPerSecond);
+    g_written[DistanceFog] = Ground::Tag(g_written[DistanceFog], ticks % Ground::TickCount);
     std::memcpy(live, g_written.data(), sizeof(g_written));
     At<u8>(LookChanged) |= AllChanged;
     g_changed = true;
@@ -525,6 +551,10 @@ Kind Roll(u32 seed, u32 stage) {
     }
     roll -= odds.snow;
     return roll < odds.snowstorm ? Kind::Snowstorm : Kind::Storm;
+}
+
+bool IsActive() {
+    return g_image != nullptr;
 }
 
 void SkyShaderUnknown() {

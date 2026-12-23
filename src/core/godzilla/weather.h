@@ -6,7 +6,8 @@
 // Each battle rolls its weather when the stage is loaded. The game keeps the fog, the sky, the
 // light and the brightness of a stage in one block that it hands to the materials; this changes
 // the block just before it is handed over, and draws rain and snow over the picture. Clouds and
-// lightning are added to the game's sky shader (weather_sky.h), behind everything.
+// lightning are added to the game's sky shader (weather_sky.h), behind everything; wet ground,
+// puddles and snow to the shaders of the stages (weather_ground.h).
 //
 // Online, both PCs compute the fight from the same random seed, which the game sets before the
 // stage is loaded. The weather comes from that seed too, so both players see the same one; it
@@ -51,6 +52,9 @@ bool GetView(View& out);
 
 // The weather of a battle; the same on every PC for the same seed and stage.
 Kind Roll(u32 seed, u32 stage);
+
+// Whether Apply() has put it into the game that runs.
+bool IsActive();
 
 // The shader recompiler could not add the clouds to the sky shader.
 void SkyShaderUnknown();

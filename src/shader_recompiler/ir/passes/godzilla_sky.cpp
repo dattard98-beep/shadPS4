@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
-#include <utility>
 
 #include "common/logging/log.h"
 #include "core/godzilla/weather.h"
@@ -10,60 +9,11 @@
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/ir_emitter.h"
+#include "shader_recompiler/ir/passes/godzilla_value.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
 
 namespace Shader::Optimization {
-
-namespace SkyValue {
-
-thread_local IR::IREmitter* emitter{};
-
-// A value of the shader, for the drawing in weather_sky.h.
-struct F {
-    IR::F32 v;
-
-    F() = default;
-    F(float value) : v{emitter->Imm32(value)} {}
-    F(const IR::F32& value) : v{value} {}
-};
-
-F operator+(const F& a, const F& b) {
-    return IR::F32{emitter->FPAdd(a.v, b.v)};
-}
-F operator-(const F& a, const F& b) {
-    return IR::F32{emitter->FPSub(a.v, b.v)};
-}
-F operator*(const F& a, const F& b) {
-    return IR::F32{emitter->FPMul(a.v, b.v)};
-}
-F Fract(const F& a) {
-    return IR::F32{emitter->FPFract(a.v)};
-}
-F Floor(const F& a) {
-    return IR::F32{emitter->FPFloor(a.v)};
-}
-F Abs(const F& a) {
-    return IR::F32{emitter->FPAbs(a.v)};
-}
-F Sqrt(const F& a) {
-    return emitter->FPSqrt(a.v);
-}
-F Rcp(const F& a) {
-    return IR::F32{emitter->FPRecip(a.v)};
-}
-F Min(const F& a, const F& b) {
-    return IR::F32{emitter->FPMin(a.v, b.v)};
-}
-F Max(const F& a, const F& b) {
-    return IR::F32{emitter->FPMax(a.v, b.v)};
-}
-std::pair<F, F> SinCos(const F& a) {
-    const F turns = a * F{0.15915494f}; // the unit of the console's sine
-    return {F{emitter->FPSin(turns.v)}, F{emitter->FPCos(turns.v)}};
-}
-
-} // namespace SkyValue
 
 // Adds the weather's clouds and lightning to Godzilla's sky shader.
 void GodzillaSkyPass(IR::Program& program, const Profile& profile) {
