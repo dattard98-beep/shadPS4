@@ -52,9 +52,14 @@ constexpr u64 PadPressed = 0x1d0;
 constexpr u64 Pad2Handle = Pads + PadBytes + 0x250;
 constexpr u64 AcceptButton = 0xe183e0 + 0xf830;
 constexpr u64 CancelButton = AcceptButton + 4;
-constexpr u64 OfflineVersusChosen = 0xf3eb9c; // its screens are the ones being used
-constexpr u64 OfflineVersusPicks = 0xf3eb02;  // Offline Versus 0.2: kaiju picked so far
-constexpr u64 OfflineVersusMatch = 0xf3eb98;  // Offline Versus 0.2: a match is on
+constexpr u64 OfflineVersusChosen = 0xf3eb9c;   // its screens are the ones being used
+constexpr u64 OfflineVersusMode = 0xf3f7ac;     // 0: King of the Monsters
+constexpr u64 OfflineVersusList = 0xf3f7ad;     // 1: its modes, 2: its difficulties
+constexpr u64 OfflineVersusSettings = 0xf3ff90; // -> [3]: the difficulty
+constexpr u64 ToMainMenu = 0x42cd60;            // loads a menu after a battle and gives its number
+constexpr u64 ToVsMenu = 0x438200;
+constexpr u64 OfflineVersusPicks = 0xf3eb02; // Offline Versus 0.2: kaiju picked so far
+constexpr u64 OfflineVersusMatch = 0xf3eb98; // Offline Versus 0.2: a match is on
 
 constexpr u32 BattleCameraTask = 0x601;
 
@@ -66,18 +71,30 @@ constexpr u64 LensAspect = 0x560 + 0x3b8;
 constexpr u64 LensAspectUsed = 0x560 + 0x40 + 0x29c;
 
 // Offsets in a menu.
+constexpr u64 MenuPhase = 0x98;
 constexpr u64 MenuState = 0x9a;
 constexpr u64 MenuTextHandle = 0x3c0;
 constexpr u64 MenuText = 0x3c8;
+constexpr u64 MenuBoard = 0x3d8;
+constexpr u64 ListRow = 0x1d0; // in the two above
 constexpr u64 MenuPressed = 0x3e0;
 constexpr u64 MenuHeld = 0x3e4;
 constexpr u64 MenuRepeat = 0x3e8;
 
-constexpr u16 VsMenuOpening = 0;
+constexpr u16 PhaseOpen = 2;
 constexpr u16 VsMenuChoosing = 0x10;
-constexpr u16 SelectStarting = 0x60;
+constexpr u32 StartButton = 0x1000; // Offline Versus' "start the match" in the kaiju list
+
+// Offsets in a battle and its phases.
+constexpr u64 BattlePhase = 0x98; // and its step, 16 bits each
+constexpr u32 PhaseLeave = 0xf;
+constexpr u64 KaijuDefeated = 0x63d;
+constexpr u8 DefeatedBit = 0x10;
+constexpr u32 ResultSteps = 300;     // how long the winner is shown
+constexpr u32 ResultLeastSteps = 90; // before a button ends it
 constexpr u32 LastStockRow = 2;
 constexpr u32 SplitRow = 4;
+constexpr u32 JoinedFrames = 30;
 
 enum class Session {
     None,
@@ -99,6 +116,10 @@ bool g_was_active = false;
 Session g_session = Session::None;
 bool g_joined[2]{};
 u32 g_joined_frames = 0;
+bool g_next_round = false; // the VS menu goes to the stage list by itself
+u32 g_result_steps = 0;    // left to show the winner
+u32 g_winner = 0;
+u8 g_last_picks = 0;
 
 std::mutex g_prompt_mutex;
 Prompt g_prompt;
@@ -262,6 +283,7 @@ void ShowPrompt(Prompt::Kind kind) {
     g_prompt.joined[1] = g_joined[1];
     g_prompt.controller2 = At<s32>(Pad2Handle) >= 0;
     g_prompt.picks = At<u8>(OfflineVersusPicks);
+    g_prompt.winner = g_winner;
     g_prompt_time = std::chrono::steady_clock::now();
 }
 
@@ -293,14 +315,25 @@ PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
     MenuInput(menu);
     FollowStockRow(menu);
     const u16 state = Field<u16>(menu, MenuState);
-    if (state == VsMenuOpening) {
-        g_session = Session::None;
-    }
     if (g_session == Session::Joined) {
-        if (state == VsMenuChoosing) {
-            g_session = Session::None; // back out of Offline Versus' screens
+        // The menu is in its opening state also while it closes for the kaiju list.
+        if (state != VsMenuChoosing) {
+            if (Field<u16>(menu, MenuPhase) == PhaseOpen && state != 0 && !g_next_round) {
+                ShowPrompt(Prompt::Kind::Stage);
+            }
+        } else if (g_next_round) {
+            // Back from a battle or the kaiju list: choose our row again for them.
+            g_next_round = false;
+            g_session = Session::Accepting;
+            g_joined[0] = g_joined[1] = true;
+            g_joined_frames = JoinedFrames;
+            for (const u64 list : {MenuBoard, MenuText}) {
+                if (const u64 object = Field<u64>(menu, list)) {
+                    Field<u32>(object, ListRow) = SplitRow;
+                }
+            }
         } else {
-            ShowPrompt(Prompt::Kind::Stage);
+            g_session = Session::None; // back out of the stage list
         }
     }
     if (g_session != Session::Joining && g_session != Session::Accepting) {
@@ -320,7 +353,7 @@ PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
     }
     if (g_joined[0] && g_joined[1]) {
         // Both names stay lit for a moment, then the menu sees its row chosen.
-        if (++g_joined_frames >= 30) {
+        if (++g_joined_frames >= JoinedFrames) {
             g_session = Session::Accepting;
             Field<u32>(menu, MenuPressed) = accept;
             return;
@@ -346,10 +379,17 @@ PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
     ShowPrompt(Prompt::Kind::Join);
 }
 
-// The Split Screen row was chosen. True: both have joined, go on to Offline Versus' screens.
+// The Split Screen row was chosen. True: both have joined, go on to the stage list.
 PS4_SYSV_ABI bool OnSplitRow() {
     if (g_session == Session::Accepting) {
         g_session = Session::Joined;
+        g_next_round = false;
+        // What the lists of modes and difficulties would set: everyone for themselves, normal.
+        At<u8>(OfflineVersusMode) = 0;
+        At<u8>(OfflineVersusList) = 0;
+        if (const u64 settings = At<u64>(OfflineVersusSettings)) {
+            Field<u8>(settings, 3) = 0;
+        }
         LOG_INFO(Core, "Godzilla split screen: both players joined");
         return true;
     }
@@ -378,9 +418,67 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
     if (second) {
         swap();
     }
-    if (Field<u16>(menu, MenuState) != SelectStarting) {
+    // Coming back from here or from the battle, the VS menu opens the stage list again.
+    g_next_round = true;
+    const u16 state = Field<u16>(menu, MenuState);
+    const u8 picks = At<u8>(OfflineVersusPicks);
+    if (picks >= 2) {
+        // Both have their kaiju.
+        Field<u32>(menu, MenuPressed) = StartButton;
+        Field<u32>(menu, MenuHeld) = 0;
+        Field<u32>(menu, MenuRepeat) = 0;
+    }
+    if (picks != g_last_picks) {
+        g_last_picks = picks;
+        LOG_INFO(Core, "Godzilla split screen: {} kaiju picked", picks);
+    }
+    // The list of kaiju and those of a kaiju's variants.
+    if (Field<u16>(menu, MenuPhase) == PhaseOpen && picks < 2 &&
+        (state < 0x60 || (state >= 0x80 && state < 0xa0))) {
         ShowPrompt(Prompt::Kind::Pick);
     }
+}
+
+bool Defeated(u32 player) {
+    const u64 kaiju = At<u64>(Players + player * 8);
+    return !kaiju || (Field<u8>(kaiju, KaijuDefeated) & DefeatedBit) != 0;
+}
+
+// The battle is over, `phase` is what the game does next: its own victory or defeat of player 1.
+// After ours it leaves at once, as the game does in some of its modes.
+PS4_SYSV_ABI void OnBattleOver(u64 battle, u32 phase) {
+    if (g_session != Session::Joined || At<u8>(OfflineVersusMatch) == 0) {
+        Field<u32>(battle, BattlePhase) = phase;
+        return;
+    }
+    const bool first = Defeated(0);
+    const bool second = Defeated(1);
+    g_winner = first == second ? 0 : (first ? 2 : 1);
+    g_result_steps = ResultSteps;
+    Field<u32>(battle, BattlePhase) = PhaseLeave;
+    LOG_INFO(Core, "Godzilla split screen: battle over, winner {}", g_winner);
+}
+
+// Every step of a battle that is being left. True: not yet.
+PS4_SYSV_ABI bool OnLeaveBattle() {
+    if (g_result_steps == 0) {
+        return false;
+    }
+    --g_result_steps;
+    const u32 pressed = At<u32>(Pads + PadPressed) |
+                        (At<s32>(Pad2Handle) >= 0 ? At<u32>(Pads + PadBytes + PadPressed) : 0);
+    if (g_result_steps < ResultSteps - ResultLeastSteps && (pressed & At<u32>(AcceptButton)) != 0) {
+        g_result_steps = 0;
+    }
+    ShowPrompt(Prompt::Kind::Result);
+    return true;
+}
+
+// In place of "load the main menu" after a battle. Gives the number of the menu.
+PS4_SYSV_ABI u32 OnNextMenu() {
+    const bool ours = g_session == Session::Joined && At<s32>(Online) == 0;
+    g_next_round = ours;
+    return Guest<PS4_SYSV_ABI u32 (*)()>(ours ? ToVsMenu : ToMainMenu)();
 }
 
 using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
@@ -480,6 +578,10 @@ enum SiteId : u32 {
     LastRow,
     RowCount,
     RowHelp,
+    BattleWon,
+    BattleLost,
+    LeaveBattle,
+    NextMenu,
     SiteCount,
 };
 
@@ -507,6 +609,11 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x4330ba, 0, false, {0xb9, 0x03, 0x00, 0x00, 0x00}, 5},
     {0x4333da, 0, false, {0x83, 0xf9, 0x04}, 3},
     {0x41f585, 0, false, {0x83, 0xf9, 0x03, 0x75, 0x0a}, 5},
+    // The game's again.
+    {0x543774, 10, true, {0xc7, 0x83, 0x98, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00}, 10},
+    {0x54381f, 10, true, {0xc7, 0x83, 0x98, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00}, 10},
+    {0x545175, 5, true,  {0xe8, 0xe6, 0x64, 0xf1, 0xff}, 5},
+    {0x54523d, 5, true,  {0xe8, 0x1e, 0x7b, 0xee, 0xff}, 5},
 }};
 // clang-format on
 
@@ -586,9 +693,25 @@ void Emit(SiteId id, Stub& stub) {
         stub.Rel32(g_image + (0x41f4f0 - LinkBase));      // Offline Versus' handler
         stub.Call(reinterpret_cast<const void*>(&OnSplitRow));
         stub.Put({0x84, 0xc0, 0x0f, 0x85});          // test al, al; jnz
-        stub.Rel32(g_image + (0x7049ba - LinkBase)); // Offline Versus' mode list
+        stub.Rel32(g_image + (0x56f1df - LinkBase)); // Offline Versus' way to the stage list
         stub.Jump(0x4337a3);                         // the end of the menu's update
         return;
+    case BattleWon:
+    case BattleLost:
+        stub.Put({0x48, 0x89, 0xdf, 0xbe, u8(id == BattleWon ? 0xc : 0xd), 0x00, 0x00,
+                  0x00}); // mov rdi, rbx; mov esi, phase
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnBattleOver));
+    case LeaveBattle:
+        stub.Put({0x48, 0x83, 0xec, 0x08, 0xe8}); // sub rsp, 8; call what was called here
+        stub.Rel32(g_image + (0x45b660 - LinkBase));
+        stub.Call(reinterpret_cast<const void*>(&OnLeaveBattle));
+        stub.Put({0x48, 0x83, 0xc4, 0x08});       // add rsp, 8
+        stub.Put({0x84, 0xc0, 0x75, 0x01, 0xc3}); // test al, al; jnz +1; ret
+        stub.Put({0x48, 0x83, 0xc4, 0x08});       // add rsp, 8: not back there
+        stub.Jump(0x54526b);                      // the end of the step
+        return;
+    case NextMenu:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnNextMenu));
     case LastRow:
     case RowCount:
     case RowHelp:
@@ -657,7 +780,7 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         return false;
     }
     g_image = code;
-    std::array<std::array<u8, 8>, SiteCount> replacements{};
+    std::array<std::array<u8, 10>, SiteCount> replacements{};
     for (u32 i = 0; i < SiteCount; ++i) {
         const auto& site = Sites[i];
         Stub stub{stubs + i * StubBytes};

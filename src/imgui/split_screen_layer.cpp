@@ -62,11 +62,9 @@ void DrawPick(const Prompt& prompt) {
     const int player = prompt.kind == Prompt::Kind::Pick && prompt.picks == 1 ? 1 : 0;
     const char* text = "PLAYER 1: choose your kaiju";
     if (prompt.kind == Prompt::Kind::Stage) {
-        text = "PLAYER 1: choose the mode and the stage";
+        text = "PLAYER 1: choose the map";
     } else if (prompt.picks == 1) {
         text = "PLAYER 2: choose your kaiju";
-    } else if (prompt.picks > 1) {
-        text = "PLAYER 1: Triangle to start, or add CPU kaiju";
     }
     SetNextWindowPos({screen.x * 0.5f, screen.y * 0.03f}, ImGuiCond_Always, {0.5f, 0.0f});
     SetNextWindowBgAlpha(0.80f);
@@ -77,12 +75,29 @@ void DrawPick(const Prompt& prompt) {
     End();
 }
 
+void DrawResult(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    SetNextWindowPos({screen.x * 0.5f, screen.y * 0.4f}, ImGuiCond_Always, {0.5f, 0.5f});
+    SetNextWindowBgAlpha(0.80f);
+    if (Begin("##split_screen_result", nullptr, Flags)) {
+        SetWindowFontScale(4.0f * screen.y / 1080.0f);
+        if (prompt.winner == 0) {
+            TextUnformatted("DRAW");
+        } else {
+            TextColored(PlayerColor[prompt.winner - 1], "PLAYER %u WINS!", prompt.winner);
+        }
+    }
+    End();
+}
+
 class PromptLayer final : public Layer {
 public:
     void Draw() override {
         const Prompt prompt = Core::Godzilla::SplitScreen::GetPrompt();
         if (prompt.kind == Prompt::Kind::Join) {
             DrawJoin(prompt);
+        } else if (prompt.kind == Prompt::Kind::Result) {
+            DrawResult(prompt);
         } else if (prompt.kind != Prompt::Kind::None) {
             DrawPick(prompt);
         }

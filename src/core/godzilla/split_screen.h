@@ -15,8 +15,9 @@
 // from there to the presenter, which shows the newest frame of each view side by side.
 //
 // The VS MODE menu gets a "Split Screen" row under Offline Versus' own. Both players join there
-// with their accept button, then Offline Versus' screens follow; in the kaiju list the first pick
-// is player 1's, with the first controller, and the second player 2's, with the second.
+// with their accept button. Player 1 then chooses the stage and a kaiju, player 2 a kaiju with the
+// second controller, and the battle starts. After it the winner is named and the stage list opens
+// again. These are Offline Versus' screens, in its King of the Monsters mode.
 //
 // Set GZ_SPLIT=0 to switch it off, GZ_SPLIT=box for two uncropped 16:9 pictures.
 
@@ -40,14 +41,16 @@ enum class Layout {
 struct Prompt {
     enum class Kind {
         None,
-        Join,  // waiting for both players
-        Stage, // player 1 chooses the mode and the stage
-        Pick,  // whose turn it is in the kaiju list
+        Join,   // waiting for both players
+        Stage,  // player 1 chooses the stage
+        Pick,   // whose turn it is in the kaiju list
+        Result, // who won
     };
     Kind kind = Kind::None;
     bool joined[2]{};
     bool controller2 = false;
-    u32 picks = 0; // kaiju picked so far
+    u32 picks = 0;  // kaiju picked so far
+    u32 winner = 0; // 1 or 2; 0: a draw
 };
 
 Prompt GetPrompt();
