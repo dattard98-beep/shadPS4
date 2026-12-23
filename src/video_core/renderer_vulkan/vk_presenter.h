@@ -121,7 +121,8 @@ private:
     u32 expected_frame_height{1080};
 
     Frontend::WindowSDL& window;
-    Instance instance;
+    std::unique_ptr<Instance> instance_holder;
+    Instance& instance;
     HostPasses::FsrPass fsr_pass;
     HostPasses::FsrPass::Settings fsr_settings{};
     HostPasses::PostProcessingPass::Settings pp_settings{};

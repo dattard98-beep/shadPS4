@@ -316,8 +316,13 @@ void CaptureScreenshot(const Instance& instance, Scheduler& scheduler, vk::Comma
 
 Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_)
     : window{window_}, liverpool{liverpool_},
-      instance{window, EmulatorSettings.GetGpuId(), EmulatorSettings.IsVkValidationEnabled(),
-               EmulatorSettings.IsVkCrashDiagnosticEnabled()},
+      instance_holder{early_instance
+                          ? std::move(early_instance)
+                          : std::make_unique<Instance>(
+                                window, EmulatorSettings.GetGpuId(),
+                                EmulatorSettings.IsVkValidationEnabled(),
+                                EmulatorSettings.IsVkCrashDiagnosticEnabled())},
+      instance{*instance_holder},
       draw_scheduler{instance, true}, present_scheduler{instance}, flip_scheduler{instance},
       swapchain{instance, window}, runtime{instance, draw_scheduler},
       rasterizer{std::make_unique<Rasterizer>(instance, draw_scheduler, runtime, liverpool)},

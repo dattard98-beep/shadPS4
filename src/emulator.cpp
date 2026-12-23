@@ -52,6 +52,8 @@
 #include "imgui/boot_screen/boot_screen.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderdoc.h"
+#include "video_core/renderer_vulkan/vk_dlss.h"
+#include "video_core/renderer_vulkan/vk_instance.h"
 
 #ifdef _WIN32
 #include <WinSock2.h>
@@ -574,9 +576,16 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     Common::Singleton<FileSys::HandleTable>::Instance()->CreateStdHandles();
 
     // Initialize components
-    memory = Core::Memory::Instance();
+    // NVIDIA's driver needs free address space to turn on the device extensions of DLSS, and the
+    // guest memory below reserves nearly all of it. With the DLSS files present the renderer's
+    // device is therefore created first, once the window exists (the same order as in
+    // IFreemz/shadPS4-Bloodborne-DLSS-FSR).
+    const bool device_first = Vulkan::Dlss::Get() != nullptr;
+    if (!device_first) {
+        memory = Core::Memory::Instance();
+        linker = Common::Singleton<Core::Linker>::Instance();
+    }
     controllers = Common::Singleton<Input::GameControllers>::Instance();
-    linker = Common::Singleton<Core::Linker>::Instance();
 
     // Load renderdoc module
     VideoCore::LoadRenderDoc();
@@ -623,6 +632,16 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     window = std::make_unique<Frontend::WindowSDL>(EmulatorSettings.GetWindowWidth(),
                                                    EmulatorSettings.GetWindowHeight(), controllers,
                                                    window_title);
+    if (device_first) {
+        if (Core::GraphicsBoot::Detect().dlss_possible) {
+            LOG_INFO(Render_Vulkan, "DLSS: creating the GPU device before the guest memory");
+            Vulkan::early_instance = std::make_unique<Vulkan::Instance>(
+                *window, EmulatorSettings.GetGpuId(), EmulatorSettings.IsVkValidationEnabled(),
+                EmulatorSettings.IsVkCrashDiagnosticEnabled());
+        }
+        memory = Core::Memory::Instance();
+        linker = Common::Singleton<Core::Linker>::Instance();
+    }
     MtWatchdog::Start();
 
     g_window = window.get();

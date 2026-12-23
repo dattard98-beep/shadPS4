@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <memory>
 #include <span>
 #include <unordered_map>
 
@@ -599,5 +600,9 @@ private:
     u64 total_memory_budget{};
     std::vector<size_t> valid_heaps;
 };
+
+/// A device created before the guest memory took the address space (DLSS needs that); the presenter
+/// takes it over.
+inline std::unique_ptr<Instance> early_instance;
 
 } // namespace Vulkan

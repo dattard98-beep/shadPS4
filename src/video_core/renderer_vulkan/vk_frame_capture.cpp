@@ -8,6 +8,8 @@
 #include <format>
 #include <mutex>
 
+#include "common/logging/log.h"
+#include "common/path_util.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/image_info.h"
 
@@ -88,7 +90,7 @@ std::mutex result_mutex;
 std::string result; ///< for the menu (FrameCapture::LastResult)
 
 void SetResult(std::string text) {
-    std::printf("Frame capture: %s\n", text.c_str());
+    LOG_INFO(Render_Vulkan, "Frame capture: {}", text);
     std::scoped_lock lk{result_mutex};
     result = std::move(text);
 }
@@ -98,8 +100,10 @@ std::filesystem::path CaptureDir() {
     if (const char* dir = std::getenv("MT_CAPTURE_DIR"); dir && dir[0]) {
         return dir;
     }
-    const char* user = std::getenv("MT_GPU_USER_DIR");
-    return std::filesystem::path(user && user[0] ? user : "user") / "captures";
+    if (const char* user = std::getenv("MT_GPU_USER_DIR"); user && user[0]) {
+        return std::filesystem::path(user) / "captures";
+    }
+    return Common::FS::GetUserPath(Common::FS::PathType::CapturesDir);
 }
 
 void Write(VAddr presented) {
@@ -150,7 +154,6 @@ void Write(VAddr presented) {
         }
     }
     std::fclose(f);
-    std::printf("Frame capture: %zu passes written to %s\n", entries.size(), path.c_str());
     SetResult(std::format("Frame captured ({} passes): {}", entries.size(), path));
 }
 
@@ -230,8 +233,15 @@ void FrameCapture::BeginPass(const VideoCore::ImageInfo* const* colors, u32 num_
     display = display && targets.size() == 1;
     const bool new_pass = !(pass_open && !entries.empty() && !entries.back().compute &&
                             entries.back().colors == targets);
-    if (display && new_pass) {
-        if (state.load(std::memory_order_relaxed) == Recording) {
+    // Godzilla may draw into one display buffer in several passes (scene, then interface): a
+    // recording runs from the first pass into one buffer to the first pass into the next.
+    static VAddr frame_display = 0;
+    const bool new_display = display && targets[0].address != frame_display;
+    if (display) {
+        frame_display = targets[0].address;
+    }
+    if (new_display && new_pass) {
+        if (state.load(std::memory_order_relaxed) == Recording && entries.size() > 1) {
             Write(last_presented.load(std::memory_order_relaxed));
             entries.clear();
             pending_sampled.clear();

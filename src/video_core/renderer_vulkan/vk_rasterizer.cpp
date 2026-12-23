@@ -1207,6 +1207,15 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             draw();
         }
     });
+    // Godzilla: its first pass after a battle's scene. A few recorded frames show which targets
+    // hold the scene's color and depth, for the temporal upscalers.
+    if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        ps && ps->pgm_hash == 0x701f42c9) [[unlikely]] {
+        static u32 scenes = 0;
+        if (++scenes == 600 || scenes == 2400 || scenes == 6000) {
+            FrameCapture::Request();
+        }
+    }
     if (FrameCapture::Active()) {
         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         FrameCapture::Draw(vs_info.pgm_hash, ps ? ps->pgm_hash : 0, num_indices, num_instances);

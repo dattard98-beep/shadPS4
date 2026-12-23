@@ -10,6 +10,7 @@
 #include <optional>
 #include <string_view>
 
+#include "common/logging/log.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 
 #ifdef _WIN32
@@ -41,7 +42,11 @@ std::filesystem::path ExecutableDirectory() {
 }
 
 void BridgeLog(int warning, const char* message) {
-    std::printf("DLSS: %s%s\n", warning ? "warning: " : "", message);
+    if (warning) {
+        LOG_WARNING(Render_Vulkan, "DLSS: {}", message);
+    } else {
+        LOG_INFO(Render_Vulkan, "DLSS: {}", message);
+    }
 }
 
 bool CollectExtensions(const VkExtensionProperties* required, u32 count,
@@ -55,7 +60,7 @@ bool CollectExtensions(const VkExtensionProperties* required, u32 count,
                    extension.specVersion >= request.specVersion;
         });
         if (match == available.end()) {
-            std::printf("DLSS: missing Vulkan extension %s\n", request.extensionName);
+            LOG_WARNING(Render_Vulkan, "DLSS: missing Vulkan extension {}", request.extensionName);
             return false;
         }
         storage.emplace_back(request.extensionName);
@@ -80,7 +85,7 @@ struct Dlss::Impl {
     void Disable(std::string_view reason) {
         eligible = available = false;
         problem = reason;
-        std::printf("DLSS: unavailable (%.*s)\n", int(reason.size()), reason.data());
+        LOG_WARNING(Render_Vulkan, "DLSS: unavailable ({})", reason);
     }
 };
 
@@ -189,7 +194,7 @@ void Dlss::Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::De
         return impl->Disable("NVIDIA NGX initialization failed (update the GPU driver)");
     }
     impl->available = true;
-    std::printf("DLSS: ready\n");
+    LOG_INFO(Render_Vulkan, "DLSS: ready");
 }
 
 bool Dlss::Available() const {
