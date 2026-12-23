@@ -31,8 +31,8 @@ struct Fall {
 
 constexpr Fall RainFall{2600, 130.0f, {22.0f, -150.0f, 9.0f}, 0.030f, 0.34f};
 constexpr Fall StormFall{3600, 130.0f, {62.0f, -165.0f, 24.0f}, 0.034f, 0.40f};
-constexpr Fall SnowFall{1700, 120.0f, {3.5f, -9.0f, 2.0f}, 0.0f, 0.85f};
-constexpr Fall SnowstormFall{5200, 120.0f, {74.0f, -24.0f, 30.0f}, 0.022f, 0.80f};
+constexpr Fall SnowFall{2200, 120.0f, {5.0f, -11.0f, 3.0f}, 0.0f, 0.85f};
+constexpr Fall SnowstormFall{3800, 120.0f, {9.0f, -16.0f, 5.0f}, 0.0f, 0.85f};
 constexpr float NearPlane = 3.0f;
 
 float Random(u32 n) { // 0 to 1
@@ -132,7 +132,7 @@ void DrawFall(ImDrawList& list, const View& view, const Picture& picture) {
         const ImU32 color = IM_COL32(r, g, b, int(alpha * 255.0f));
         const float radius =
             std::clamp(150.0f * (0.6f + 0.8f * Random(i * 4 + 1)) / head.distance, 1.3f, 9.0f);
-        if (view.kind == Kind::Snow) {
+        if (snow) {
             list.AddCircleFilled(head.at, radius * scale, color, radius > 3.0f ? 10 : 6);
             continue;
         }
@@ -144,7 +144,7 @@ void DrawFall(ImDrawList& list, const View& view, const Picture& picture) {
         if (!Project(view, picture, behind, tail)) {
             continue;
         }
-        const float width = snow ? radius * 1.5f : std::clamp(26.0f / head.distance, 0.9f, 2.2f);
+        const float width = std::clamp(26.0f / head.distance, 0.9f, 2.2f);
         list.AddLine(tail.at, head.at, color, width * scale);
     }
 }

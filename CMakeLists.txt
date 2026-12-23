@@ -921,6 +921,7 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/godzilla/skin_select.h
               src/core/godzilla/weather.cpp
               src/core/godzilla/weather.h
+              src/core/godzilla/weather_ground.h
               src/core/godzilla/weather_sky.h
               src/core/godzilla/weather_thunder.cpp
               src/core/godzilla/weather_thunder.h
@@ -1150,6 +1151,9 @@ set(SHADER_RECOMPILER src/shader_recompiler/profile.h
                       src/shader_recompiler/ir/passes/lower_buffer_format_to_raw.cpp
                       src/shader_recompiler/ir/passes/lower_fp64_to_fp32.cpp
                       src/shader_recompiler/ir/passes/lower_hardware_intrinsics.cpp
+                      src/shader_recompiler/ir/passes/godzilla_ground.cpp
+                      src/shader_recompiler/ir/passes/godzilla_ground_table.inc
+                      src/shader_recompiler/ir/passes/godzilla_value.h
                       src/shader_recompiler/ir/passes/godzilla_sky.cpp
                       src/shader_recompiler/ir/passes/lower_user_clip_planes.cpp
                       src/shader_recompiler/ir/passes/lower_wave64_pass.cpp
