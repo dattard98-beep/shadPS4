@@ -63,6 +63,15 @@ Views GetViews();
 // The weather of a battle; the same on every PC for the same seed and stage.
 Kind Roll(u32 seed, u32 stage);
 
+// For the choice in the pause menu; on the game's main thread only.
+struct PausePanel {
+    bool ultima;    // fights
+    bool snow_goji; // fights
+    bool usable;    // in a battle, and not online
+};
+PausePanel GetPausePanel();
+void OnPauseMenu(bool chosen); // every frame while it is open; `chosen`: with a new choice
+
 // Whether Apply() has put it into the game that runs.
 bool IsActive();
 

@@ -9,6 +9,7 @@
 
 #include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
+#include "core/godzilla/weather_menu.h"
 #include "imgui/imgui_layer.h"
 #include "imgui/weather_layer.h"
 
@@ -223,13 +224,60 @@ public:
 
 WeatherLayer g_layer;
 
+// The choices of the weather in the game's pause menu.
+class PausePanelLayer final : public Layer {
+public:
+    void Draw() override {
+        const auto panel = Core::Godzilla::WeatherMenu::GetPanel();
+        if (!panel.visible) {
+            return;
+        }
+        constexpr ImGuiWindowFlags flags =
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+            ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize;
+        constexpr ImVec4 bright{1.0f, 1.0f, 1.0f, 1.0f};
+        constexpr ImVec4 dim{0.70f, 0.70f, 0.72f, 1.0f};
+        constexpr ImVec4 orange{1.00f, 0.55f, 0.25f, 1.0f};
+        const ImVec2 screen = GetIO().DisplaySize;
+        SetNextWindowPos({screen.x * 0.5f, screen.y * 0.03f}, ImGuiCond_Always, {0.5f, 0.0f});
+        SetNextWindowBgAlpha(0.85f);
+        if (Begin("##weather_pause", nullptr, flags)) {
+            SetWindowFontScale(1.5f * screen.y / 1080.0f);
+            const auto line = [&](const char* what, const char* value, const char* button) {
+                TextColored(dim, "%s", what);
+                SameLine();
+                TextColored(orange, "%s", value);
+                SameLine();
+                TextColored(bright, "  [%s]", button);
+            };
+            line("Weather:", panel.weather, "Left / Right");
+            if (panel.ultima) {
+                line("Ultima's red mist:", panel.ultima_on ? "On" : "Off", "Square");
+            }
+            if (panel.snow_goji) {
+                line("Snow Goji's snowstorm:", panel.snow_goji_on ? "On" : "Off", "Triangle");
+            }
+        }
+        End();
+    }
+
+    bool ShouldKeepDrawing() override {
+        return Core::Godzilla::WeatherMenu::GetPanel().visible;
+    }
+};
+
+PausePanelLayer g_pause_panel;
+
 } // namespace
 
 void Register() {
     Layer::AddLayer(&g_layer);
+    Layer::AddLayer(&g_pause_panel);
 }
 
 void Unregister() {
+    Layer::RemoveLayer(&g_pause_panel);
     Layer::RemoveLayer(&g_layer);
 }
 
