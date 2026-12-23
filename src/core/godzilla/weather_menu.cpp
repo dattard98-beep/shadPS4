@@ -1,14 +1,22 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <mutex>
+#include <string>
+#include <system_error>
 
 #include <fmt/format.h>
 
 #include "common/logging/log.h"
+#include "common/path_util.h"
 #include "core/godzilla/weather_menu.h"
 
 namespace Core::Godzilla::WeatherMenu {
@@ -31,11 +39,17 @@ constexpr u64 MenuPhase = 0x98;
 constexpr u64 MenuState = 0x9a;
 constexpr u64 MenuTextHandle = 0x3c0;
 constexpr u64 MenuText = 0x3c8;
+constexpr u64 MenuPressed = 0x3e0;
 constexpr u64 MenuRepeat = 0x3e8; // buttons, again and again while they are held
 constexpr u16 PhaseOpen = 2;
 constexpr u16 VsMenuChoosing = 0x10;
 constexpr u32 RightButton = 0x20;
 constexpr u32 LeftButton = 0x80;
+constexpr u32 TriangleButton = 0x1000;
+constexpr u32 SquareButton = 0x8000;
+// The screens of a battle are one menu too; its pause is this phase, and this state its list.
+constexpr u16 PhasePause = 6;
+constexpr u16 PauseChoosing = 1;
 
 // Offsets in a line of text.
 constexpr u64 TextAlpha = 0xdc;
@@ -46,24 +60,33 @@ constexpr u32 FirstLine = 0x7a00;
 struct Entry {
     std::optional<Kind> kind;
     const char* text;
+    const char* name;
+    const char* word; // in the file
 };
 
 // The game cannot change a line of text, so there is one for each and only one is seen.
 constexpr std::array<Entry, 7> Entries{{
-    {std::nullopt, "Weather (Left/Right): Random"},
-    {Kind::Clear, "Weather (Left/Right): Clear"},
-    {Kind::Rain, "Weather (Left/Right): Rain"},
-    {Kind::Storm, "Weather (Left/Right): Storm"},
-    {Kind::Fog, "Weather (Left/Right): Fog"},
-    {Kind::Snow, "Weather (Left/Right): Snow"},
-    {Kind::Snowstorm, "Weather (Left/Right): Snowstorm"},
+    {std::nullopt, "Weather (Left/Right): Random", "Random", "random"},
+    {Kind::Clear, "Weather (Left/Right): Clear", "Clear", "clear"},
+    {Kind::Rain, "Weather (Left/Right): Rain", "Rain", "rain"},
+    {Kind::Storm, "Weather (Left/Right): Storm", "Storm", "storm"},
+    {Kind::Fog, "Weather (Left/Right): Fog", "Fog", "fog"},
+    {Kind::Snow, "Weather (Left/Right): Snow", "Snow", "snow"},
+    {Kind::Snowstorm, "Weather (Left/Right): Snowstorm", "Snowstorm", "snowstorm"},
 }};
 
 // Used on the game's main thread only.
 u8* g_image = nullptr;
 u32 g_entry = 0;
+std::array<bool, 2> g_on{true, true};
+bool g_save = false;
+u64 g_next_pause = 0;
 u64 g_next_input = 0; // what the game or another patch has at the hooked places
 u64 g_next_text = 0;
+
+std::mutex g_panel_mutex;
+Panel g_panel;
+std::chrono::steady_clock::time_point g_panel_time;
 
 template <typename T>
 T& At(u64 address) {
@@ -78,6 +101,30 @@ T& Field(u64 object, u64 offset) {
 template <typename T>
 T Guest(u64 address) {
     return reinterpret_cast<T>(g_image + (address - LinkBase));
+}
+
+std::filesystem::path SavedFile() {
+    return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "weather_menu.txt";
+}
+
+void Save() {
+    if (!g_save) {
+        return;
+    }
+    std::ofstream file{SavedFile(), std::ios::trunc};
+    file << "weather " << Entries[g_entry].word << "\nultima " << (g_on[0] ? "on" : "off")
+         << "\nsnowgoji " << (g_on[1] ? "on" : "off") << "\n";
+}
+
+// True if the buttons changed the weather.
+bool Turn(u32 buttons) {
+    if (!(buttons & (LeftButton | RightButton))) {
+        return false;
+    }
+    const u32 count = u32(Entries.size());
+    g_entry = (g_entry + (buttons & RightButton ? 1 : count - 1)) % count;
+    Save();
+    return true;
 }
 
 // The number is a count of frames; it never gets this high by itself. The game only makes
@@ -128,13 +175,37 @@ void ShowLine(u64 menu) {
 PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
     reinterpret_cast<PS4_SYSV_ABI void (*)(u64)>(g_next_input)(menu);
     if (Field<u16>(menu, MenuPhase) == PhaseOpen && Field<u16>(menu, MenuState) == VsMenuChoosing) {
-        const u32 buttons = Field<u32>(menu, MenuRepeat);
-        const u32 count = u32(Entries.size());
-        if (buttons & (LeftButton | RightButton)) {
-            g_entry = (g_entry + (buttons & RightButton ? 1 : count - 1)) % count;
-        }
+        Turn(Field<u32>(menu, MenuRepeat));
     }
     ShowLine(menu);
+}
+
+// In place of the call of a battle's screens that reads the controller.
+PS4_SYSV_ABI void OnBattleMenuInput(u64 menu) {
+    reinterpret_cast<PS4_SYSV_ABI void (*)(u64)>(g_next_pause)(menu);
+    if (Field<u16>(menu, MenuPhase) != PhasePause || Field<u16>(menu, MenuState) != PauseChoosing) {
+        return;
+    }
+    const auto now = Weather::GetPausePanel();
+    if (!now.usable) {
+        return;
+    }
+    bool chosen = Turn(Field<u32>(menu, MenuRepeat));
+    const u32 pressed = Field<u32>(menu, MenuPressed);
+    const auto toggle = [&](bool there, u32 button, Own own) {
+        if (there && (pressed & button)) {
+            g_on[u32(own)] = !g_on[u32(own)];
+            Save();
+            chosen = true;
+        }
+    };
+    toggle(now.ultima, SquareButton, Own::UltimaMist);
+    toggle(now.snow_goji, TriangleButton, Own::SnowGojiStorm);
+    Weather::OnPauseMenu(chosen);
+    std::scoped_lock lock{g_panel_mutex};
+    g_panel = {true,          Entries[g_entry].name,   now.ultima, IsOn(Own::UltimaMist),
+               now.snow_goji, IsOn(Own::SnowGojiStorm)};
+    g_panel_time = std::chrono::steady_clock::now();
 }
 
 using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
@@ -175,6 +246,7 @@ struct Site {
 };
 
 constexpr Site InputSite{0x431f29, 5};  // call
+constexpr Site PauseSite{0x4142c9, 5};  // call
 constexpr Site TextSite{0x43efd0, 6};   // a function's begin, or a jump to another patch's
 constexpr Site NumberSite{0x562988, 6}; // mov eax, [rax + 0x37c]
 
@@ -221,6 +293,53 @@ void SetPick(std::optional<Kind> kind) {
     }
 }
 
+bool IsOn(Own own) {
+    return g_on[u32(own)];
+}
+
+void Load(std::optional<Kind> from_text, bool saved) {
+    SetPick(from_text);
+    g_save = saved;
+    if (!saved) {
+        return;
+    }
+    const auto path = SavedFile();
+    std::ifstream file{path};
+    std::string name;
+    std::string value;
+    std::error_code error;
+    const auto time = std::filesystem::last_write_time(path, error);
+    while (file >> name >> value) {
+        if (name == "ultima") {
+            g_on[u32(Own::UltimaMist)] = value != "off";
+        } else if (name == "snowgoji") {
+            g_on[u32(Own::SnowGojiStorm)] = value != "off";
+        } else if (name == "weather") {
+            bool newer = !error;
+            for (const char* text : {"weather.txt", "weather.txt.txt"}) {
+                std::error_code none;
+                const auto other =
+                    std::filesystem::last_write_time(path.parent_path() / text, none);
+                newer = newer && (none || !from_text || other <= time);
+            }
+            const auto entry = std::ranges::find(Entries, value, &Entry::word);
+            if (newer && entry != Entries.end()) {
+                g_entry = u32(entry - Entries.begin());
+            }
+        }
+    }
+}
+
+Panel GetPanel() {
+    std::scoped_lock lock{g_panel_mutex};
+    Panel panel = g_panel;
+    // The menu says so every frame while it is open.
+    if (std::chrono::steady_clock::now() - g_panel_time > std::chrono::milliseconds(200)) {
+        panel.visible = false;
+    }
+    return panel;
+}
+
 std::optional<Kind> SharedPick() {
     for (u32 i = 0; g_image && i < PlayerCount; ++i) {
         if (const auto kind = KindOf(At<u32>(PlayerNumbers + i * PlayerRecordBytes))) {
@@ -236,13 +355,14 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         return false;
     };
     u8* const input = code + (InputSite.address - LinkBase);
+    u8* const pause = code + (PauseSite.address - LinkBase);
     u8* const text = code + (TextSite.address - LinkBase);
     u8* const number = code + (NumberSite.address - LinkBase);
     if (NumberSite.address - LinkBase + StockNumber.size() > size) {
         return fail("another version of the game");
     }
     const bool stock_text = std::memcmp(text, StockText.data(), StockText.size()) == 0;
-    if (input[0] != 0xe8 || (!stock_text && text[0] != 0xe9) ||
+    if (input[0] != 0xe8 || pause[0] != 0xe8 || (!stock_text && text[0] != 0xe9) ||
         std::memcmp(number, StockNumber.data(), StockNumber.size()) != 0) {
         return fail("the game's code is not as expected");
     }
@@ -251,7 +371,7 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         std::memcpy(&rel32, at + 1, 4);
         return reinterpret_cast<u64>(at + 5 + rel32);
     };
-    u8* const stubs = allocate(u64(4) * StubBytes);
+    u8* const stubs = allocate(u64(5) * StubBytes);
     if (!stubs) {
         return fail("no room for its code");
     }
@@ -259,10 +379,14 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     u8* const text_stub = stubs + StubBytes;
     u8* const number_stub = stubs + 2 * StubBytes;
     u8* const text_stock = stubs + 3 * StubBytes;
+    u8* const pause_stub = stubs + 4 * StubBytes;
 
     u8* p = input_stub;
     PutAddress(p, &OnVsMenuInput);
     Put(p, {0xff, 0xe0}); // jmp rax
+    p = pause_stub;
+    PutAddress(p, &OnBattleMenuInput);
+    Put(p, {0xff, 0xe0});
     p = text_stub;
     PutAddress(p, &OnAddText);
     Put(p, {0xff, 0xe0}); // the caller's stack arguments stay where they are
@@ -279,8 +403,10 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     }
 
     const u64 next_input = target(input);
+    const u64 next_pause = target(pause);
     const u64 next_text = stock_text ? reinterpret_cast<u64>(text_stock) : target(text);
     std::array<u8, 5> new_input{0xe8};
+    std::array<u8, 5> new_pause{0xe8};
     std::array<u8, 6> new_text{0xe9, 0, 0, 0, 0, 0x90};
     std::array<u8, 6> new_number{0xe8, 0, 0, 0, 0, 0x90};
     const auto aim = [](auto& bytes, const u8* at, const u8* stub) {
@@ -289,17 +415,19 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         std::memcpy(bytes.data() + 1, &rel32, 4);
         return rel == rel32;
     };
-    if (!aim(new_input, input, input_stub) || !aim(new_text, text, text_stub) ||
-        !aim(new_number, number, number_stub)) {
+    if (!aim(new_input, input, input_stub) || !aim(new_pause, pause, pause_stub) ||
+        !aim(new_text, text, text_stub) || !aim(new_number, number, number_stub)) {
         return fail("its code is out of the game's reach");
     }
     g_image = code;
     g_next_input = next_input;
+    g_next_pause = next_pause;
     g_next_text = next_text;
     std::memcpy(input, new_input.data(), new_input.size());
+    std::memcpy(pause, new_pause.data(), new_pause.size());
     std::memcpy(text, new_text.data(), new_text.size());
     std::memcpy(number, new_number.data(), new_number.size());
-    *message = "weather is a choice in the VS menu";
+    *message = "weather is a choice in the VS and pause menus";
     return true;
 }
 

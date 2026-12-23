@@ -91,10 +91,23 @@ bool g_in_battle = false;
 Kind g_rolled = Kind::Clear; // before a fighter brought another one
 bool g_mist = false;         // Godzilla Ultima's, with any weather
 u32 g_mist_from = 0;         // step
+bool g_ultima = false;       // fights
+bool g_snow_goji = false;
+
+// After a choice in the pause menu the picture goes over to the new weather, also while the game
+// stands still.
+constexpr float FadeSeconds = 1.5f;
+float g_fade = 1.0f; // 0: as before the choice, 1: done
+std::chrono::steady_clock::time_point g_look_time;
+u64 g_stage = 0; // the stage of the last step
+bool g_sky_changed = false;
+float g_wet = 0.0f; // as shown; moves to what GroundTarget says
+float g_snow = 0.0f;
 
 // The look as the game has it, and as this last wrote it.
 std::array<float, LookValues> g_source{};
 std::array<float, LookValues> g_written{};
+std::array<float, LookValues> g_fade_from{};
 bool g_changed = false;
 
 std::mutex g_view_mutex;
@@ -239,20 +252,25 @@ void AddMist(std::array<float, LookValues>& look, float strength, float flash) {
     }
 }
 
+struct GroundCover {
+    float wet;
+    float snow;
+};
+
 // What has come down so far, for the shaders of the stage: wet ground and puddles, or snow.
-u32 GroundAmounts() {
+GroundCover GroundTarget() {
     const float t = float(g_steps) / StepsPerSecond;
     switch (g_kind) {
     case Kind::Rain:
-        return Ground::Amounts(std::min(0.15f + t / 100.0f, 0.80f), 0.0f);
+        return {std::min(0.15f + t / 100.0f, 0.80f), 0.0f};
     case Kind::Storm:
-        return Ground::Amounts(std::min(0.25f + t / 60.0f, 1.0f), 0.0f);
+        return {std::min(0.25f + t / 60.0f, 1.0f), 0.0f};
     case Kind::Snow:
-        return Ground::Amounts(0.0f, std::min(0.10f + t / 240.0f, 0.80f));
+        return {0.0f, std::min(0.10f + t / 240.0f, 0.80f)};
     case Kind::Snowstorm:
-        return Ground::Amounts(0.0f, std::min(0.15f + t / 110.0f, 1.0f));
+        return {0.0f, std::min(0.15f + t / 110.0f, 1.0f)};
     default:
-        return 0;
+        return {0.0f, 0.0f};
     }
 }
 
@@ -400,8 +418,13 @@ void LookForMods() {
             numbers[i] = pick ? Field<u16>(pick, 0) : 0;
         }
     }
-    const bool mist = ModFighters::IsThere(ModFighters::Who::Ultima, numbers);
-    const bool snowstorm = ModFighters::IsThere(ModFighters::Who::SnowGoji, numbers);
+    g_ultima = ModFighters::IsThere(ModFighters::Who::Ultima, numbers);
+    g_snow_goji = ModFighters::IsThere(ModFighters::Who::SnowGoji, numbers);
+    // Online all see the same, so nobody can switch theirs off alone.
+    const bool online = At<s32>(Online) != 0;
+    const bool mist = g_ultima && (online || WeatherMenu::IsOn(WeatherMenu::Own::UltimaMist));
+    const bool snowstorm =
+        g_snow_goji && (online || WeatherMenu::IsOn(WeatherMenu::Own::SnowGojiStorm));
     const Kind kind = snowstorm ? Kind::Snowstorm : g_rolled;
     if (mist == g_mist && kind == g_kind) {
         return;
@@ -437,6 +460,37 @@ PS4_SYSV_ABI void OnBattleStart() {
              pick ? "chosen" : "random", stage, online ? "online" : "offline", g_seed);
     g_mist = false;
     LookForMods();
+    g_fade = 1.0f;
+    g_stage = 0;
+    g_sky_changed = false;
+    const GroundCover ground = GroundTarget();
+    g_wet = ground.wet;
+    g_snow = ground.snow;
+}
+
+void WriteSky(u64 stage, const Lightning& lightning);
+
+// The pause menu is open, once per frame. `chosen`: something of it was just changed.
+void OnPause(bool chosen) {
+    if (!g_in_battle || At<s32>(Online) != 0) {
+        return;
+    }
+    if (chosen) {
+        std::memcpy(g_fade_from.data(), &At<float>(Look), sizeof(g_fade_from));
+        g_fade = 0.0f;
+        const u32 stage = At<u32>(StageArea) * 10 + At<u32>(StageVariant);
+        g_rolled = WeatherMenu::Pick().value_or(Roll(g_seed, stage));
+        const bool mist = g_mist;
+        LookForMods();
+        if (g_mist && !mist) {
+            g_mist_from = g_steps - 30 * u32(StepsPerSecond); // all of it at once
+        }
+        LOG_INFO(Core, "Godzilla weather: {}{} chosen in the pause menu", Name(g_kind),
+                 g_mist ? " with red mist" : "");
+    }
+    if (g_stage) {
+        WriteSky(g_stage, FindLightning());
+    }
 }
 
 // Online, all players are there and the fight begins on every PC at once.
@@ -456,7 +510,13 @@ PS4_SYSV_ABI void OnStageStep(u64 stage) {
         // Sound takes its time: from half a second to four.
         Thunder::Play(lightning.seed, lightning.near, 0.4f + 3.4f * (1.0f - lightning.near));
     }
-    if (!g_changed) {
+    g_stage = stage;
+    WriteSky(stage, lightning);
+}
+
+// The sky has values of its own.
+void WriteSky(u64 stage, const Lightning& lightning) {
+    if (!g_changed && !g_sky_changed) {
         return;
     }
     const s32 count = Field<s32>(stage, StageSkyCount);
@@ -468,12 +528,13 @@ PS4_SYSV_ABI void OnStageStep(u64 stage) {
     std::memcpy(sky.data(), &At<float>(Look + SkyFog * 4), sizeof(sky));
     // Mist hangs in clouds, whatever the weather is.
     const bool clouds = (g_kind != Kind::Clear && g_kind != Kind::Fog) || MistStrength() > 0.0f;
-    if (clouds && g_sky_shader) {
+    if (g_changed && clouds && g_sky_shader) {
         const u32 cover = g_kind == Kind::Storm  ? Sky::CoverStorm
                           : g_kind == Kind::Rain ? Sky::CoverRain
                                                  : Sky::CoverSnow;
         sky = {float(g_steps) / StepsPerSecond, 0.0f, Sky::Pack(cover, lightning.sky), sky[3]};
     }
+    g_sky_changed = g_changed;
     for (s32 i = 0; i < count; ++i) {
         if (float* values = Field<float*>(skies, u64(i) * 8)) {
             std::memcpy(values, sky.data(), sizeof(sky));
@@ -498,9 +559,14 @@ PS4_SYSV_ABI void OnLook() {
             }
         }
     }
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds =
+        std::min(std::chrono::duration<float>(now - g_look_time).count(), 0.1f); // since then
+    g_look_time = now;
+    g_fade = g_in_battle ? std::min(g_fade + seconds / FadeSeconds, 1.0f) : 1.0f;
     const float strength = g_in_battle ? Strength() : 0.0f;
     const float mist = MistStrength();
-    if (strength <= 0.0f && mist <= 0.0f) {
+    if (strength <= 0.0f && mist <= 0.0f && g_fade >= 1.0f) {
         if (g_changed) {
             std::memcpy(live, g_source.data(), sizeof(g_source));
             At<u8>(LookChanged) |= AllChanged;
@@ -523,7 +589,20 @@ PS4_SYSV_ABI void OnLook() {
     if (mist > 0.0f) {
         AddMist(g_written, mist, flash);
     }
-    g_written[Brightness] = Ground::Tag(g_written[Brightness], GroundAmounts());
+    if (g_fade < 1.0f) {
+        const float t = g_fade * g_fade * (3.0f - 2.0f * g_fade);
+        for (u32 i = 0; i < LookValues; ++i) {
+            g_written[i] = Lerp(g_fade_from[i], g_written[i], t);
+        }
+    }
+    const auto approach = [seconds](float& value, float target) {
+        const float most = seconds / FadeSeconds;
+        value += std::clamp(target - value, -most, most);
+    };
+    const GroundCover ground = GroundTarget();
+    approach(g_wet, ground.wet);
+    approach(g_snow, ground.snow);
+    g_written[Brightness] = Ground::Tag(g_written[Brightness], Ground::Amounts(g_wet, g_snow));
     const u32 ticks = u32(float(g_steps) * Ground::TicksPerSecond / StepsPerSecond);
     g_written[DistanceFog] = Ground::Tag(g_written[DistanceFog], ticks % Ground::TickCount);
     g_written[DistanceFog + 1] =
@@ -532,7 +611,7 @@ PS4_SYSV_ABI void OnLook() {
     At<u8>(LookChanged) |= AllChanged;
     g_changed = true;
     const float before = g_source[Brightness];
-    Publish(strength, before > 0.0f ? g_written[Brightness] / before : 1.0f, mist);
+    Publish(strength * g_fade, before > 0.0f ? g_written[Brightness] / before : 1.0f, mist);
 }
 
 // In place of the game's function that gives a material all of the look. The game itself gives
@@ -690,6 +769,14 @@ Kind Roll(u32 seed, u32 stage) {
     return roll < odds.snowstorm ? Kind::Snowstorm : Kind::Storm;
 }
 
+PausePanel GetPausePanel() {
+    return {g_ultima, g_snow_goji, g_in_battle && At<s32>(Online) == 0};
+}
+
+void OnPauseMenu(bool chosen) {
+    OnPause(chosen);
+}
+
 bool IsActive() {
     return g_image != nullptr;
 }
@@ -762,7 +849,8 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         std::memcpy(code + (Sites[i].address - LinkBase) + operand, &targets[i], 4);
     }
     ModFighters::SetStayFunction(&HowLongItStays);
-    WeatherMenu::SetPick(pick);
+    WeatherMenu::Load(pick, !std::getenv("GZ_WEATHER"));
+    pick = WeatherMenu::Pick();
     std::string menu;
     WeatherMenu::Apply(code, size, allocate, &menu);
     *message = fmt::format("weather: ready ({}); {}", pick ? Name(*pick) : "random", menu);
