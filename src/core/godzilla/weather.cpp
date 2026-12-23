@@ -414,8 +414,14 @@ std::string ReadSetting() {
     if (const char* env = std::getenv("GZ_WEATHER")) {
         word = env;
     } else {
-        std::ifstream file{Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "weather.txt"};
-        file >> word;
+        // Explorer hides the ending of a file, so one is easily made as weather.txt.txt.
+        const auto folder = Common::FS::GetUserPath(Common::FS::PathType::UserDir);
+        for (const char* name : {"weather.txt", "weather.txt.txt"}) {
+            std::ifstream file{folder / name};
+            if (file >> word) {
+                break;
+            }
+        }
     }
     if (word.starts_with("\xef\xbb\xbf")) { // Notepad's byte order mark
         word.erase(0, 3);
