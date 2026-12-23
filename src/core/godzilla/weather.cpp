@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string_view>
 
@@ -22,6 +23,7 @@
 #include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
 #include "core/godzilla/weather_ground.h"
+#include "core/godzilla/weather_menu.h"
 #include "core/godzilla/weather_sky.h"
 #include "core/godzilla/weather_thunder.h"
 
@@ -76,15 +78,7 @@ constexpr u64 FighterPick = 0x818;
 
 constexpr float StepsPerSecond = 60.0f;
 
-enum class Choice {
-    Random,
-    Off,
-    Fixed,
-};
-
 u8* g_image = nullptr;
-Choice g_choice = Choice::Random;
-Kind g_fixed = Kind::Clear;
 bool g_lightning = true;
 std::atomic<bool> g_sky_shader{true};
 
@@ -416,13 +410,14 @@ PS4_SYSV_ABI void OnBattleStart() {
         static std::mt19937 random{std::random_device{}()};
         g_seed = random();
     }
-    // A fixed weather would differ from the other player's.
-    g_kind = g_choice == Choice::Fixed && !online ? g_fixed : Roll(g_seed, stage);
+    // Online it must be the same for all players.
+    const auto pick = online ? WeatherMenu::SharedPick() : WeatherMenu::Pick();
+    g_kind = pick.value_or(Roll(g_seed, stage));
     g_rolled = g_kind;
     g_steps = 0;
     g_in_battle = true;
-    LOG_INFO(Core, "Godzilla weather: {} (stage {}, {}, seed {:#x})", Name(g_kind), stage,
-             online ? "online" : "offline", g_seed);
+    LOG_INFO(Core, "Godzilla weather: {}, {} (stage {}, {}, seed {:#x})", Name(g_kind),
+             pick ? "chosen" : "random", stage, online ? "online" : "offline", g_seed);
     g_mist = false;
     LookForMods();
 }
@@ -707,12 +702,12 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         *message = "weather: switched off";
         return false;
     }
-    g_choice = Choice::Random;
+    // What the choice in the menu begins with.
+    std::optional<Kind> pick;
     for (const Kind kind :
          {Kind::Clear, Kind::Rain, Kind::Fog, Kind::Snow, Kind::Storm, Kind::Snowstorm}) {
         if (setting == Name(kind)) {
-            g_choice = Choice::Fixed;
-            g_fixed = kind;
+            pick = kind;
         }
     }
     const char* lightning = std::getenv("GZ_LIGHTNING");
@@ -749,8 +744,10 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         const u32 operand = Sites[i].target == 0 ? 3 : 1;
         std::memcpy(code + (Sites[i].address - LinkBase) + operand, &targets[i], 4);
     }
-    *message =
-        fmt::format("weather: ready ({})", g_choice == Choice::Fixed ? Name(g_fixed) : "random");
+    WeatherMenu::SetPick(pick);
+    std::string menu;
+    WeatherMenu::Apply(code, size, allocate, &menu);
+    *message = fmt::format("weather: ready ({}); {}", pick ? Name(*pick) : "random", menu);
     return true;
 }
 
