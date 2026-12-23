@@ -1,0 +1,529 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <initializer_list>
+#include <limits>
+#include <mutex>
+#include <random>
+#include <string_view>
+
+#include <fmt/format.h>
+
+#include "common/logging/log.h"
+#include "common/path_util.h"
+#include "core/godzilla/weather.h"
+
+namespace Core::Godzilla::Weather {
+
+namespace {
+
+// Addresses in the game's file, CUSA02046 1.01.
+constexpr u64 LinkBase = 0x400000;
+constexpr u64 ApplyAllValues = 0x58a400;
+constexpr u64 Online = 0xac3350;
+constexpr u64 BattleSeed = 0xb9aa10 + 0x2794e8;
+constexpr u64 StageArea = 0xb9aa10 + 0x3f0;
+constexpr u64 StageVariant = StageArea + 4;
+constexpr u64 BattleTask = 0xac0890;
+constexpr u64 ActiveCamera = 0xb9aa10 + 0x3e8;
+
+// The stage's look as it is handed to the materials, as floats.
+constexpr u64 Look = 0xe183e0 + 0x460;
+constexpr u64 LookChanged = 0xe183e0 + 0x530;
+enum LookValue : u32 {
+    HeightFog = 0,   // color and density
+    DistanceFog = 4, // color and density
+    HeightRange = 8, // start, 1 / length
+    DistanceRange = 10,
+    SkyFog = 12, // height, 1 / length, exponent, least amount
+    Ambient1 = 16,
+    Ambient2 = 20,
+    ShadowLight = 30, // light left in a shadow
+    Brightness = 31,  // of the finished color of everything
+    LookValues = 32,
+};
+constexpr u8 AllChanged = 0xf;
+
+// Offsets in a material's list of parameters.
+constexpr u64 ParamAmbient1 = 0x38;
+constexpr u64 ParamAmbient2 = 0x40;
+constexpr u64 ParamShadowLight = 0x48;
+
+// Offsets in the stage: its sky's SkyFogParam values.
+constexpr u64 StageSkyCount = 0x300;
+constexpr u64 StageSkies = 0x308;
+
+// Offsets in a camera.
+constexpr u64 CameraEye = 0xe0;
+constexpr u64 CameraView = 0x160;
+constexpr u64 CameraProjection = 0x220;
+
+constexpr float StepsPerSecond = 60.0f;
+
+enum class Choice {
+    Random,
+    Off,
+    Fixed,
+};
+
+u8* g_image = nullptr;
+Choice g_choice = Choice::Random;
+Kind g_fixed = Kind::Clear;
+bool g_lightning = true;
+
+// Of the battle; used on the game's main thread only.
+Kind g_kind = Kind::Clear;
+u32 g_seed = 0;
+u32 g_steps = 0;
+bool g_in_battle = false;
+
+// The look as the game has it, and as this last wrote it.
+std::array<float, LookValues> g_source{};
+std::array<float, LookValues> g_written{};
+bool g_changed = false;
+
+std::mutex g_view_mutex;
+View g_view;
+std::chrono::steady_clock::time_point g_view_time;
+
+template <typename T>
+T& At(u64 address) {
+    return *reinterpret_cast<T*>(g_image + (address - LinkBase));
+}
+
+template <typename T>
+T& Field(u64 object, u64 offset) {
+    return *reinterpret_cast<T*>(object + offset);
+}
+
+u64 Mix(u64 v) {
+    v += 0x9e3779b97f4a7c15ull;
+    v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9ull;
+    v = (v ^ (v >> 27)) * 0x94d049bb133111ebull;
+    return v ^ (v >> 31);
+}
+
+float Lerp(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+const char* Name(Kind kind) {
+    switch (kind) {
+    case Kind::Rain:
+        return "rain";
+    case Kind::Fog:
+        return "fog";
+    case Kind::Snow:
+        return "snow";
+    case Kind::Storm:
+        return "storm";
+    default:
+        return "clear";
+    }
+}
+
+struct Preset {
+    std::array<float, 3> tint; // of the fog, on the stage's own fog brightness
+    float least_luminance;     // of the fog
+    float most_luminance;
+    float fog_density;  // far away
+    float fog_start;    // distance
+    float fog_length;   // distance to full density
+    float ground_fog;   // density added near the ground
+    float sky_cover;    // how much of the sky is fog
+    float gray_ambient; // how much the light on the kaiju loses its color
+    float ambient;
+    float shadow_light; // shadows fade under clouds
+    float brightness;
+    float first; // strength at the start of the battle
+    float grow;  // seconds to full strength
+};
+
+// clang-format off
+constexpr Preset Presets[]{
+    {},
+    {{0.93f, 1.00f, 1.08f}, 0.30f, 0.80f, 0.78f, 20.0f, 620.0f, 0.15f, 0.82f, 0.5f, 0.85f, 1.6f, 0.80f, 0.45f, 80.0f},
+    {{1.00f, 1.00f, 1.00f}, 0.40f, 1.10f, 0.86f, 10.0f, 430.0f, 0.35f, 0.95f, 0.6f, 0.95f, 2.0f, 0.95f, 0.30f, 60.0f},
+    {{0.96f, 1.00f, 1.06f}, 0.45f, 1.10f, 0.80f, 20.0f, 560.0f, 0.20f, 0.88f, 0.5f, 1.00f, 1.6f, 0.95f, 0.40f, 90.0f},
+    {{0.86f, 0.96f, 1.12f}, 0.16f, 0.42f, 0.84f, 20.0f, 560.0f, 0.15f, 0.93f, 0.7f, 0.75f, 1.6f, 0.62f, 0.60f, 60.0f},
+};
+// clang-format on
+
+float Strength() {
+    const Preset& p = Presets[u32(g_kind)];
+    if (g_kind == Kind::Clear) {
+        return 0.0f;
+    }
+    const float t = std::min(float(g_steps) / StepsPerSecond / p.grow, 1.0f);
+    return Lerp(p.first, 1.0f, t * t * (3.0f - 2.0f * t));
+}
+
+// Lightning, 0 to 1. The battle is cut in slots of 8 seconds; a slot may hold one strike, which
+// is a flash and a weaker second one. Never more than those two in a second.
+float Lightning() {
+    constexpr u32 SlotSteps = 480;
+    if (g_kind != Kind::Storm || !g_lightning) {
+        return 0.0f;
+    }
+    const u32 slot = g_steps / SlotSteps;
+    const u64 h = Mix(u64(g_seed) << 32 | slot);
+    if (slot == 0 || h % 100 >= 65) {
+        return 0.0f;
+    }
+    const s32 since = s32(g_steps % SlotSteps) - s32((h >> 8) % (SlotSteps - 90));
+    if (since < 0) {
+        return 0.0f;
+    }
+    const float size = 0.55f + 0.45f * float((h >> 24) & 0xff) / 255.0f;
+    const float first = std::exp(-float(since) / 5.0f);
+    const float second = since >= 22 ? 0.6f * std::exp(-float(since - 22) / 9.0f) : 0.0f;
+    const float flash = size * std::max(first, second);
+    return flash < 0.01f ? 0.0f : flash;
+}
+
+std::array<float, LookValues> Change(const std::array<float, LookValues>& from, float strength,
+                                     float flash) {
+    const Preset& p = Presets[u32(g_kind)];
+    auto to = from;
+    const auto luminance = [&from](u32 at) {
+        return 0.3f * from[at] + 0.6f * from[at + 1] + 0.1f * from[at + 2];
+    };
+    const float fog = std::clamp(luminance(DistanceFog), p.least_luminance, p.most_luminance) *
+                      (1.0f + 1.8f * flash);
+    for (u32 i = 0; i < 3; ++i) {
+        const float color = fog * p.tint[i];
+        to[HeightFog + i] = Lerp(from[HeightFog + i], color, strength);
+        to[DistanceFog + i] = Lerp(from[DistanceFog + i], color, strength);
+        for (const u32 at : {u32(Ambient1), u32(Ambient2)}) {
+            const float gray = Lerp(from[at + i], luminance(at), p.gray_ambient * strength);
+            to[at + i] = gray * Lerp(1.0f, p.ambient, strength) * (1.0f + 0.8f * flash);
+        }
+    }
+    to[HeightFog + 3] = std::min(from[HeightFog + 3] + p.ground_fog * strength, 1.0f);
+    to[DistanceFog + 3] = std::max(from[DistanceFog + 3], p.fog_density * strength);
+
+    // Start and length, with a stage's own fog kept when it is the thicker one.
+    const float inverse = from[DistanceRange + 1];
+    if (inverse > 0.0f) {
+        const float start = from[DistanceRange];
+        const float end = start + 1.0f / inverse;
+        const float new_start = Lerp(start, std::min(p.fog_start, start), strength);
+        const float new_end = Lerp(end, std::min(p.fog_start + p.fog_length, end), strength);
+        to[DistanceRange] = new_start;
+        to[DistanceRange + 1] = 1.0f / std::max(new_end - new_start, 50.0f);
+    }
+    to[SkyFog + 3] = std::max(from[SkyFog + 3], p.sky_cover * strength);
+    to[ShadowLight] = from[ShadowLight] * Lerp(1.0f, p.shadow_light, strength);
+    to[Brightness] = from[Brightness] * Lerp(1.0f, p.brightness, strength) * (1.0f + 1.1f * flash);
+    return to;
+}
+
+void Publish(float strength, float light) {
+    std::scoped_lock lock{g_view_mutex};
+    g_view.kind = g_kind;
+    g_view.strength = strength;
+    g_view.seconds = float(g_steps) / StepsPerSecond;
+    g_view.light = light;
+    const u64 camera = At<u64>(ActiveCamera);
+    if (!camera) {
+        g_view.strength = 0.0f;
+        return;
+    }
+    std::memcpy(g_view.eye.data(), &Field<float>(camera, CameraEye), sizeof(g_view.eye));
+    std::memcpy(g_view.view.data(), &Field<float>(camera, CameraView), sizeof(g_view.view));
+    std::memcpy(g_view.projection.data(), &Field<float>(camera, CameraProjection),
+                sizeof(g_view.projection));
+    g_view_time = std::chrono::steady_clock::now();
+}
+
+// A battle begins; its stage is chosen and, online, its seed is set.
+PS4_SYSV_ABI void OnBattleStart() {
+    const bool online = At<s32>(Online) != 0;
+    const u32 area = At<u32>(StageArea);
+    const u32 stage = area * 10 + At<u32>(StageVariant);
+    if (online) {
+        g_seed = At<u32>(BattleSeed);
+    } else {
+        static std::mt19937 random{std::random_device{}()};
+        g_seed = random();
+    }
+    // A fixed weather would differ from the other player's.
+    g_kind = g_choice == Choice::Fixed && !online ? g_fixed : Roll(g_seed, stage);
+    g_steps = 0;
+    g_in_battle = true;
+    LOG_INFO(Core, "Godzilla weather: {} (stage {}, {}, seed {:#x})", Name(g_kind), stage,
+             online ? "online" : "offline", g_seed);
+}
+
+// Online, all players are there and the fight begins on every PC at once.
+PS4_SYSV_ABI void OnOnlineStart() {
+    g_steps = 0;
+}
+
+// Every step of a battle, not while it is paused.
+PS4_SYSV_ABI void OnStageStep(u64 stage) {
+    ++g_steps;
+    if (!g_changed) {
+        return;
+    }
+    const s32 count = Field<s32>(stage, StageSkyCount);
+    const u64 skies = Field<u64>(stage, StageSkies);
+    if (!skies || count <= 0 || count > 256) {
+        return;
+    }
+    for (s32 i = 0; i < count; ++i) {
+        if (float* values = Field<float*>(skies, u64(i) * 8)) {
+            std::memcpy(values, &At<float>(Look + SkyFog * 4), 4 * sizeof(float));
+        }
+    }
+}
+
+// Every drawn frame, before the look is handed to the materials.
+PS4_SYSV_ABI void OnLook() {
+    if (g_in_battle && At<u64>(BattleTask) == 0) {
+        g_in_battle = false;
+    }
+    float* live = &At<float>(Look);
+    if (!g_changed) {
+        std::memcpy(g_source.data(), live, sizeof(g_source));
+    } else {
+        // What is not as this left it, the game has set since.
+        for (u32 i = 0; i < LookValues; ++i) {
+            if (std::memcmp(&live[i], &g_written[i], sizeof(float)) != 0) {
+                g_source[i] = live[i];
+            }
+        }
+    }
+    const float strength = g_in_battle ? Strength() : 0.0f;
+    if (strength <= 0.0f) {
+        if (g_changed) {
+            std::memcpy(live, g_source.data(), sizeof(g_source));
+            At<u8>(LookChanged) |= AllChanged;
+            g_changed = false;
+        }
+        return;
+    }
+    const float flash = Lightning();
+    g_written = Change(g_source, strength, flash);
+    std::memcpy(live, g_written.data(), sizeof(g_written));
+    At<u8>(LookChanged) |= AllChanged;
+    g_changed = true;
+    const float before = g_source[Brightness];
+    Publish(strength, before > 0.0f ? g_written[Brightness] / before : 1.0f);
+}
+
+// In place of the game's function that gives a material all of the look. The game itself gives
+// it the light of the sky only once, when it is made.
+PS4_SYSV_ABI void OnMaterial(u64 look, u64 params) {
+    reinterpret_cast<PS4_SYSV_ABI void (*)(u64, u64)>(g_image +
+                                                      (ApplyAllValues - LinkBase))(look, params);
+    const auto copy = [params](u64 param, u32 value, u32 count) {
+        if (float* to = Field<float*>(params, param)) {
+            std::memcpy(to, &At<float>(Look + value * 4), count * sizeof(float));
+        }
+    };
+    copy(ParamAmbient1, Ambient1, 3);
+    copy(ParamAmbient2, Ambient2, 3);
+    copy(ParamShadowLight, ShadowLight, 1);
+}
+
+struct Site {
+    u64 address;
+    std::array<u8, 7> expected;
+    u32 bytes;
+    u64 target; // the function the game calls there; 0: the site loads a function's address
+};
+
+enum SiteId : u32 {
+    BattleStartSite,
+    OnlineStartSite,
+    StageStepSite,
+    LookSite,
+    MaterialSite,
+    SiteCount,
+};
+
+constexpr std::array<Site, SiteCount> Sites{{
+    {0x49f7c3, {0xe8, 0xf8, 0x72, 0xff, 0xff}, 5, 0x496ac0},
+    {0x49f8fd, {0xe8, 0x2e, 0x8d, 0x0b, 0x00}, 5, 0x558630},
+    {0x5924fb, {0xe8, 0x80, 0x02, 0x00, 0x00}, 5, 0x592780},
+    {0x578617, {0xe8, 0xe4, 0x19, 0x01, 0x00}, 5, 0x58a000},
+    {0x58a062, {0x48, 0x8d, 0x05, 0x97, 0x03, 0x00, 0x00}, 7, 0},
+}};
+
+constexpr u32 StubBytes = 64;
+
+const void* Host(u32 site) {
+    switch (site) {
+    case BattleStartSite:
+        return reinterpret_cast<const void*>(&OnBattleStart);
+    case OnlineStartSite:
+        return reinterpret_cast<const void*>(&OnOnlineStart);
+    case StageStepSite:
+        return reinterpret_cast<const void*>(&OnStageStep);
+    case LookSite:
+        return reinterpret_cast<const void*>(&OnLook);
+    default:
+        return reinterpret_cast<const void*>(&OnMaterial);
+    }
+}
+
+bool FitsRel32(s64 v) {
+    return v >= std::numeric_limits<s32>::min() && v <= std::numeric_limits<s32>::max();
+}
+
+// Calls the host function, then goes on to the game's with its arguments as they were.
+bool EmitStub(u8* stub, u32 site) {
+    u8* p = stub;
+    const auto put = [&p](std::initializer_list<u8> bytes) {
+        for (const u8 b : bytes) {
+            *p++ = b;
+        }
+    };
+    const auto pointer = [&p](const void* value) {
+        const u64 v = reinterpret_cast<u64>(value);
+        std::memcpy(p, &v, 8);
+        p += 8;
+    };
+    if (Sites[site].target == 0) {
+        put({0x48, 0xb8}); // movabs rax, host; jmp rax
+        pointer(Host(site));
+        put({0xff, 0xe0});
+        return true;
+    }
+    put({0x57, 0x56, 0x48, 0x83, 0xec, 0x08}); // push rdi; push rsi; sub rsp, 8
+    put({0x48, 0xb8});                         // movabs rax, host; call rax
+    pointer(Host(site));
+    put({0xff, 0xd0});
+    put({0x48, 0x83, 0xc4, 0x08, 0x5e, 0x5f}); // add rsp, 8; pop rsi; pop rdi
+    put({0xe9});
+    const s64 rel = g_image + (Sites[site].target - LinkBase) - (p + 4);
+    const s32 rel32 = s32(rel);
+    std::memcpy(p, &rel32, 4);
+    return FitsRel32(rel);
+}
+
+std::string ReadSetting() {
+    std::string word;
+    if (const char* env = std::getenv("GZ_WEATHER")) {
+        word = env;
+    } else {
+        std::ifstream file{Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "weather.txt"};
+        file >> word;
+    }
+    if (word.starts_with("\xef\xbb\xbf")) { // Notepad's byte order mark
+        word.erase(0, 3);
+    }
+    std::ranges::transform(word, word.begin(),
+                           [](char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; });
+    return word;
+}
+
+} // namespace
+
+Kind Roll(u32 seed, u32 stage) {
+    struct Odds {
+        u32 clear, rain, fog, snow; // of 100; the rest is storm
+    };
+    const auto odds = [stage]() -> Odds {
+        switch (stage) {
+        case 51: // tutorial
+            return {100, 0, 0, 0};
+        case 40: // Mt. Fuji
+        case 41:
+            return {35, 15, 15, 30};
+        case 33: // sea
+        case 34:
+            return {40, 25, 15, 0};
+        case 31: // in smog already
+            return {50, 25, 5, 10};
+        default:
+            return {40, 25, 15, 10};
+        }
+    }();
+    u32 roll = u32(Mix(u64(seed) << 32 | stage) >> 32) % 100;
+    if (roll < odds.clear) {
+        return Kind::Clear;
+    }
+    roll -= odds.clear;
+    if (roll < odds.rain) {
+        return Kind::Rain;
+    }
+    roll -= odds.rain;
+    if (roll < odds.fog) {
+        return Kind::Fog;
+    }
+    roll -= odds.fog;
+    return roll < odds.snow ? Kind::Snow : Kind::Storm;
+}
+
+bool GetView(View& out) {
+    std::scoped_lock lock{g_view_mutex};
+    // A battle that is drawn sets it every frame.
+    if (std::chrono::steady_clock::now() - g_view_time > std::chrono::milliseconds(250) ||
+        g_view.strength <= 0.0f || g_view.kind == Kind::Clear || g_view.kind == Kind::Fog) {
+        return false;
+    }
+    out = g_view;
+    return true;
+}
+
+bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string* message) {
+    const std::string setting = ReadSetting();
+    if (setting == "off" || setting == "0") {
+        *message = "weather: switched off";
+        return false;
+    }
+    g_choice = Choice::Random;
+    for (const Kind kind : {Kind::Clear, Kind::Rain, Kind::Fog, Kind::Snow, Kind::Storm}) {
+        if (setting == Name(kind)) {
+            g_choice = Choice::Fixed;
+            g_fixed = kind;
+        }
+    }
+    const char* lightning = std::getenv("GZ_LIGHTNING");
+    g_lightning = !lightning || std::string_view{lightning} != "0";
+
+    for (const auto& site : Sites) {
+        const u64 at = site.address - LinkBase;
+        if (at + site.bytes > size ||
+            std::memcmp(code + at, site.expected.data(), site.bytes) != 0) {
+            *message = fmt::format("weather: the code at {:#x} is not as expected (another patch "
+                                   "or game version); not used",
+                                   site.address);
+            return false;
+        }
+    }
+    u8* stubs = allocate(u64(SiteCount) * StubBytes);
+    if (!stubs) {
+        *message = "weather: no room for its code";
+        return false;
+    }
+    g_image = code;
+    std::array<s32, SiteCount> targets{};
+    for (u32 i = 0; i < SiteCount; ++i) {
+        u8* stub = stubs + i * StubBytes;
+        const bool load = Sites[i].target == 0;
+        const s64 rel = stub - (code + (Sites[i].address - LinkBase) + (load ? 7 : 5));
+        if (!EmitStub(stub, i) || !FitsRel32(rel)) {
+            *message = "weather: its code is out of the game's reach";
+            return false;
+        }
+        targets[i] = s32(rel);
+    }
+    for (u32 i = 0; i < SiteCount; ++i) {
+        const u32 operand = Sites[i].target == 0 ? 3 : 1;
+        std::memcpy(code + (Sites[i].address - LinkBase) + operand, &targets[i], 4);
+    }
+    *message =
+        fmt::format("weather: ready ({})", g_choice == Choice::Fixed ? Name(g_fixed) : "random");
+    return true;
+}
+
+} // namespace Core::Godzilla::Weather

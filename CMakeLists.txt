@@ -894,6 +894,8 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/godzilla/skin_select.h
               src/core/godzilla/split_screen.cpp
               src/core/godzilla/split_screen.h
+              src/core/godzilla/weather.cpp
+              src/core/godzilla/weather.h
               src/core/godzilla/pac.cpp
               src/core/godzilla/pac.h
               src/core/net/p2p_relay.cpp
@@ -1276,6 +1278,8 @@ set(IMGUI src/imgui/imgui_config.h
           src/imgui/shadnet_notifications_layer.h
           src/imgui/split_screen_layer.cpp
           src/imgui/split_screen_layer.h
+          src/imgui/weather_layer.cpp
+          src/imgui/weather_layer.h
           src/imgui/notifications_layer.cpp
           src/imgui/notifications_layer.h
           src/imgui/renderer/imgui_core.cpp
