@@ -96,9 +96,11 @@ void DrawFall(ImDrawList& list, const View& view, const Picture& picture) {
     const float scale = (picture.max.y - picture.min.y) / 1080.0f;
     const float light = std::clamp(view.light, 0.55f, 1.3f);
     const auto channel = [light](float v) { return int(std::min(v * light, 255.0f)); };
-    const int r = channel(snow ? 238.0f : 186.0f);
-    const int g = channel(snow ? 243.0f : 200.0f);
-    const int b = channel(snow ? 250.0f : 216.0f);
+    // Red mist takes most of the other colors out of them.
+    const float red = std::clamp(view.mist, 0.0f, 1.0f);
+    const int r = channel(snow ? 238.0f : 186.0f + 24.0f * red);
+    const int g = channel((snow ? 243.0f : 200.0f) * (1.0f - 0.42f * red));
+    const int b = channel((snow ? 250.0f : 216.0f) * (1.0f - 0.42f * red));
 
     // The middle of the box; the camera looks along its negative z.
     const float ahead = fall.box * 0.45f;

@@ -321,11 +321,15 @@ void GodzillaGroundPass(IR::Program& program, const Profile& profile) {
     }
     const std::array<F, 3> done{IR::F32{outputs[0]->Arg(1)}, IR::F32{outputs[1]->Arg(1)},
                                 IR::F32{outputs[2]->Arg(1)}};
-    const auto result = Ground::Mirror<F>(
-        done, surface.puddle, position, Input(profile, PositionInput, 3), fog,
-        ir.BitCast<IR::F32>(constant(layout.fog_range + 2)),
-        ir.BitCast<IR::F32>(constant(layout.fog_range + 3)),
-        ir.BitCast<IR::F32>(constant(layout.brightness)), LowBits(constant(layout.fog)));
+    const F depth = Input(profile, PositionInput, 3);
+    const F brightness = ir.BitCast<IR::F32>(constant(layout.brightness));
+    const F ticks = LowBits(constant(layout.fog));
+    const auto mirrored =
+        Ground::Mirror<F>(done, surface.puddle, position, depth, fog,
+                          ir.BitCast<IR::F32>(constant(layout.fog_range + 2)),
+                          ir.BitCast<IR::F32>(constant(layout.fog_range + 3)), brightness, ticks);
+    const auto result = Ground::Drift<F>(mirrored, position, depth, fog, brightness, ticks,
+                                         LowBits(constant(layout.fog + 1)));
     for (u32 i = 0; i < 3; ++i) {
         outputs[i]->SetArg(1, result[i].v);
     }

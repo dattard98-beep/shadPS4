@@ -42,7 +42,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 9u; // Godzilla: weather in the sky and stage shaders
+static constexpr u32 ShaderBinaryVersion = 10u; // Godzilla: weather and mist in the stages
 static constexpr u32 ShaderMetaVersion = 7u; // minustwo: ImageResource::needs_native
 static constexpr u32 PipelineKeyVersion = 5u; // minustwo: Info layout (ImageResource::needs_native)
 } // namespace Serialization

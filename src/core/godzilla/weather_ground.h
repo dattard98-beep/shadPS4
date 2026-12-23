@@ -17,10 +17,12 @@ namespace Core::Godzilla::Weather::Ground {
 
 // The amounts travel in the lowest bits of two values every shader of a stage reads: too small
 // to be seen in a color. The brightness has the wetness and the snow, 6 bits each; the first
-// value of the distance fog has the time.
+// value of the distance fog has the time, the second one how much red mist there is.
 constexpr u32 TagMask = 0xfff;
 constexpr float TicksPerSecond = 30.0f;
 constexpr u32 TickCount = 4000; // then from 0 again; the rings of raindrops fit in evenly
+
+constexpr u32 MistMost = 63;
 
 inline float Tag(float value, u32 tag) {
     return std::bit_cast<float>((std::bit_cast<u32>(value) & ~TagMask) | (tag & TagMask));
@@ -110,6 +112,37 @@ std::array<F, 3> Mirror(const std::array<F, 3>& color, const F& puddle,
     std::array<F, 3> out;
     for (u32 i = 0; i < 3; ++i) {
         out[i] = M::Mix(color[i], fog[i] * (sky + ring * 0.35f) * brightness, amount);
+    }
+    return out;
+}
+
+// Ultima's mist, that drifts over the ground in banks, over the finished `color`. `amount` is the
+// second fog value's lowest bits, the others are as above.
+template <typename F>
+std::array<F, 3> Drift(const std::array<F, 3>& color, const std::array<F, 3>& position,
+                       const F& depth, const std::array<F, 4>& fog, const F& brightness,
+                       const F& ticks, const F& amount) {
+    using M = Sky::Math<F>;
+    // The time starts over now and then: back and forth, so the banks never jump.
+    const F half = ticks * (1.0f / float(TickCount));
+    const F way = Abs(half - 0.5f) * 14.0f;
+    const F x = position[0] * 0.017f + position[1] * 0.011f + way;
+    const F y = position[2] * 0.017f - position[1] * 0.013f - way * 0.45f;
+    const F large = M::Noise(x, y);
+    const F banks = large * 0.55f +
+                    M::Noise(x * 2.7f + large * 1.6f, y * 2.7f + way * 0.5f) * 0.3f +
+                    M::Noise(x * 6.1f - way * 0.8f, y * 6.1f + large * 2.0f) * 0.15f;
+    const F thick = M::Smooth(banks, 0.30f, 0.72f);
+
+    // Up to the waist of a kaiju, and none right before the camera.
+    const F height = Max(position[1], F(0.0f)) * (1.0f / 38.0f);
+    const F low = Rcp(height * height + 1.0f);
+    const F away = M::Saturate(Abs(depth) * (1.0f / 170.0f) - 0.12f);
+    const F cover = thick * low * away * M::Saturate(amount * (1.0f / float(MistMost))) * 0.78f;
+    const F shade = (F(0.34f) + banks * 0.52f) * brightness;
+    std::array<F, 3> out;
+    for (u32 i = 0; i < 3; ++i) {
+        out[i] = M::Mix(color[i], fog[i] * shade, cover);
     }
     return out;
 }

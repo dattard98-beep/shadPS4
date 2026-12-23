@@ -921,6 +921,8 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/godzilla/skin_select.h
               src/core/godzilla/split_screen.cpp
               src/core/godzilla/split_screen.h
+              src/core/godzilla/ultima.cpp
+              src/core/godzilla/ultima.h
               src/core/godzilla/weather.cpp
               src/core/godzilla/weather.h
               src/core/godzilla/weather_ground.h
