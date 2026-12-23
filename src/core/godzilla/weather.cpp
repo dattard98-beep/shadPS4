@@ -19,6 +19,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/godzilla/split_screen.h"
+#include "core/godzilla/ultima.h"
 #include "core/godzilla/weather.h"
 #include "core/godzilla/weather_ground.h"
 #include "core/godzilla/weather_sky.h"
@@ -36,6 +37,7 @@ constexpr u64 BattleSeed = 0xb9aa10 + 0x2794e8;
 constexpr u64 StageArea = 0xb9aa10 + 0x3f0;
 constexpr u64 StageVariant = StageArea + 4;
 constexpr u64 BattleTask = 0xac0890;
+constexpr u64 Fighters = 0xac08a0; // four
 constexpr u64 ActiveCamera = 0xb9aa10 + 0x3e8;
 
 // The stage's look as it is handed to the materials, as floats.
@@ -69,6 +71,9 @@ constexpr u64 CameraEye = 0xe0;
 constexpr u64 CameraView = 0x160;
 constexpr u64 CameraProjection = 0x220;
 
+// Offset in a fighter: what was picked, first the number of the monster (16 bits).
+constexpr u64 FighterPick = 0x818;
+
 constexpr float StepsPerSecond = 60.0f;
 
 enum class Choice {
@@ -88,6 +93,8 @@ Kind g_kind = Kind::Clear;
 u32 g_seed = 0;
 u32 g_steps = 0;
 bool g_in_battle = false;
+bool g_mist = false; // Godzilla Ultima's, with any weather
+u32 g_mist_from = 0; // step
 
 // The look as the game has it, and as this last wrote it.
 std::array<float, LookValues> g_source{};
@@ -171,6 +178,69 @@ float Strength() {
     }
     const float t = std::min(float(g_steps) / StepsPerSecond / p.grow, 1.0f);
     return Lerp(p.first, 1.0f, t * t * (3.0f - 2.0f * t));
+}
+
+// Ultima's red mist.
+struct Mist {
+    // As the picture has them, before the game brightens it.
+    std::array<float, 3> far{0.170f, 0.005f, 0.015f};
+    std::array<float, 3> low{0.125f, 0.003f, 0.004f};
+    float far_density = 0.90f;
+    float far_start = 25.0f;
+    float far_length = 520.0f;
+    float low_density = 0.55f;
+    float low_height = 55.0f; // about the chest of a kaiju
+    float sky_cover = 0.88f;
+};
+constexpr Mist RedMist{};
+
+float MistStrength() {
+    if (!g_in_battle || !g_mist || g_steps < g_mist_from) {
+        return 0.0f;
+    }
+    const float seconds = float(g_steps - g_mist_from) / StepsPerSecond;
+    const float t = std::min(seconds / 30.0f, 1.0f);
+    // Mostly there when the battle begins; it never appears all at once.
+    return std::min(seconds / 1.5f, 1.0f) * Lerp(0.65f, 1.0f, t * t * (3.0f - 2.0f * t));
+}
+
+// The look of the weather, or of the stage, seen through the red mist.
+void AddMist(std::array<float, LookValues>& look, float strength, float flash) {
+    const Mist& m = RedMist;
+    // The shaders make this of a fog color in the end; the weather's own light stays in it.
+    const float scale = (1.0f + 1.2f * flash) / (0.5f * std::max(g_source[Brightness], 0.05f));
+    for (u32 i = 0; i < 3; ++i) {
+        look[DistanceFog + i] = Lerp(look[DistanceFog + i], m.far[i] * scale, strength);
+        look[HeightFog + i] = Lerp(look[HeightFog + i], m.low[i] * scale, strength);
+    }
+    look[DistanceFog + 3] =
+        Lerp(look[DistanceFog + 3], std::max(look[DistanceFog + 3], m.far_density), strength);
+    look[HeightFog + 3] =
+        Lerp(look[HeightFog + 3], std::max(look[HeightFog + 3], m.low_density), strength);
+    if (const float inverse = look[DistanceRange + 1]; inverse > 0.0f) {
+        const float start = look[DistanceRange];
+        const float end = start + 1.0f / inverse;
+        const float new_start = Lerp(start, std::min(m.far_start, start), strength);
+        const float new_end = Lerp(end, std::min(m.far_start + m.far_length, end), strength);
+        look[DistanceRange] = new_start;
+        look[DistanceRange + 1] = 1.0f / std::max(new_end - new_start, 50.0f);
+    }
+    // From its start down to the ground this fog gets thicker, so its length is negative.
+    if (const float inverse = look[HeightRange + 1]; inverse < 0.0f) {
+        const float top = look[HeightRange];
+        const float bottom = top + 1.0f / inverse;
+        const float new_top = Lerp(top, std::max(top, m.low_height), strength);
+        const float new_bottom = Lerp(bottom, std::max(bottom, -10.0f), strength);
+        look[HeightRange] = new_top;
+        look[HeightRange + 1] = -1.0f / std::max(new_top - new_bottom, 10.0f);
+    }
+    look[SkyFog + 3] = Lerp(look[SkyFog + 3], std::max(look[SkyFog + 3], m.sky_cover), strength);
+    constexpr std::array<float, 3> light{1.18f, 0.66f, 0.68f};
+    for (const u32 at : {u32(Ambient1), u32(Ambient2)}) {
+        for (u32 i = 0; i < 3; ++i) {
+            look[at + i] *= Lerp(1.0f, light[i], strength);
+        }
+    }
 }
 
 // What has come down so far, for the shaders of the stage: wet ground and puddles, or snow.
@@ -284,7 +354,7 @@ std::array<float, LookValues> Change(const std::array<float, LookValues>& from, 
     return to;
 }
 
-void Publish(float strength, float light) {
+void Publish(float strength, float light, float mist) {
     std::scoped_lock lock{g_view_mutex};
     const s32 half = SplitScreen::DrawnView();
     const u32 index = half == 1 ? 1 : 0;
@@ -294,6 +364,7 @@ void Publish(float strength, float light) {
     view.strength = strength;
     view.seconds = float(g_steps) / StepsPerSecond;
     view.light = light;
+    view.mist = mist;
     const u64 camera = At<u64>(ActiveCamera);
     if (!camera) {
         view.strength = 0.0f;
@@ -304,6 +375,27 @@ void Publish(float strength, float light) {
     std::memcpy(view.projection.data(), &Field<float>(camera, CameraProjection),
                 sizeof(view.projection));
     g_view_times[index] = std::chrono::steady_clock::now();
+}
+
+// Whether Ultima fights. Which files were read is known when the battle begins, the fighters are
+// not there until it runs.
+void LookForUltima() {
+    std::array<u32, 4> numbers{};
+    if (g_steps > 0) {
+        for (u32 i = 0; i < numbers.size(); ++i) {
+            const u64 fighter = At<u64>(Fighters + i * 8);
+            const u64 pick = fighter ? Field<u64>(fighter, FighterPick) : 0;
+            numbers[i] = pick ? Field<u16>(pick, 0) : 0;
+        }
+    }
+    const bool mist = Ultima::IsThere(numbers);
+    if (mist == g_mist) {
+        return;
+    }
+    g_mist = mist;
+    g_mist_from = g_steps;
+    LOG_INFO(Core, "Godzilla weather: red mist {} (fighters {} {} {} {})",
+             mist ? "of Godzilla Ultima" : "off", numbers[0], numbers[1], numbers[2], numbers[3]);
 }
 
 // A battle begins; its stage is chosen and, online, its seed is set.
@@ -323,16 +415,22 @@ PS4_SYSV_ABI void OnBattleStart() {
     g_in_battle = true;
     LOG_INFO(Core, "Godzilla weather: {} (stage {}, {}, seed {:#x})", Name(g_kind), stage,
              online ? "online" : "offline", g_seed);
+    g_mist = false;
+    LookForUltima();
 }
 
 // Online, all players are there and the fight begins on every PC at once.
 PS4_SYSV_ABI void OnOnlineStart() {
     g_steps = 0;
+    g_mist_from = 0;
 }
 
 // Every step of a battle, not while it is paused.
 PS4_SYSV_ABI void OnStageStep(u64 stage) {
     ++g_steps;
+    if (g_in_battle && g_steps <= 600 && g_steps % 30 == 0) {
+        LookForUltima();
+    }
     const Lightning lightning = g_in_battle ? FindLightning() : Lightning{};
     if (lightning.since == 0) {
         // Sound takes its time: from half a second to four.
@@ -348,7 +446,9 @@ PS4_SYSV_ABI void OnStageStep(u64 stage) {
     }
     std::array<float, 4> sky;
     std::memcpy(sky.data(), &At<float>(Look + SkyFog * 4), sizeof(sky));
-    if (g_kind != Kind::Fog && g_sky_shader) {
+    // Mist hangs in clouds, whatever the weather is.
+    const bool clouds = (g_kind != Kind::Clear && g_kind != Kind::Fog) || MistStrength() > 0.0f;
+    if (clouds && g_sky_shader) {
         const u32 cover = g_kind == Kind::Storm  ? Sky::CoverStorm
                           : g_kind == Kind::Rain ? Sky::CoverRain
                                                  : Sky::CoverSnow;
@@ -365,6 +465,7 @@ PS4_SYSV_ABI void OnStageStep(u64 stage) {
 PS4_SYSV_ABI void OnLook() {
     if (g_in_battle && At<u64>(BattleTask) == 0) {
         g_in_battle = false;
+        Ultima::OnBattleEnd();
     }
     float* live = &At<float>(Look);
     if (!g_changed) {
@@ -378,7 +479,8 @@ PS4_SYSV_ABI void OnLook() {
         }
     }
     const float strength = g_in_battle ? Strength() : 0.0f;
-    if (strength <= 0.0f) {
+    const float mist = MistStrength();
+    if (strength <= 0.0f && mist <= 0.0f) {
         if (g_changed) {
             std::memcpy(live, g_source.data(), sizeof(g_source));
             At<u8>(LookChanged) |= AllChanged;
@@ -389,18 +491,28 @@ PS4_SYSV_ABI void OnLook() {
             live[Brightness] = dry;
             At<u8>(LookChanged) |= AllChanged;
         }
+        if (const float bare = Ground::Tag(live[DistanceFog + 1], 0);
+            bare != live[DistanceFog + 1]) {
+            live[DistanceFog + 1] = bare;
+            At<u8>(LookChanged) |= AllChanged;
+        }
         return;
     }
     const float flash = FindLightning().Stage();
-    g_written = Change(g_source, strength, flash);
+    g_written = strength > 0.0f ? Change(g_source, strength, flash) : g_source;
+    if (mist > 0.0f) {
+        AddMist(g_written, mist, flash);
+    }
     g_written[Brightness] = Ground::Tag(g_written[Brightness], GroundAmounts());
     const u32 ticks = u32(float(g_steps) * Ground::TicksPerSecond / StepsPerSecond);
     g_written[DistanceFog] = Ground::Tag(g_written[DistanceFog], ticks % Ground::TickCount);
+    g_written[DistanceFog + 1] =
+        Ground::Tag(g_written[DistanceFog + 1], u32(mist * float(Ground::MistMost) + 0.5f));
     std::memcpy(live, g_written.data(), sizeof(g_written));
     At<u8>(LookChanged) |= AllChanged;
     g_changed = true;
     const float before = g_source[Brightness];
-    Publish(strength, before > 0.0f ? g_written[Brightness] / before : 1.0f);
+    Publish(strength, before > 0.0f ? g_written[Brightness] / before : 1.0f, mist);
 }
 
 // In place of the game's function that gives a material all of the look. The game itself gives

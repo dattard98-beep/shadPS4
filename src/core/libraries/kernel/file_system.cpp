@@ -37,6 +37,8 @@
 #include "core/file_sys/directories/pfs_directory.h"
 #include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/fs.h"
+#include "core/godzilla/ultima.h"
+#include "core/godzilla/weather.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/kernel/posix_error.h"
@@ -270,6 +272,9 @@ s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
         mod_redirect = Libraries::Np::GodzillaMods::Redirect(file->m_guest_name);
         if (mod_redirect) {
             file->m_host_name = *mod_redirect;
+        }
+        if (Core::Godzilla::Weather::IsActive()) {
+            Core::Godzilla::Ultima::OnFileOpened(file->m_guest_name, file->m_host_name);
         }
     }
     bool exists = mod_redirect.has_value() || mnt->Exists(file->m_guest_name);

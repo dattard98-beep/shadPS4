@@ -9,6 +9,9 @@
 // lightning are added to the game's sky shader (weather_sky.h), behind everything; wet ground,
 // puddles and snow to the shaders of the stages (weather_ground.h).
 //
+// With Godzilla Ultima, a mod, among the fighters there is red mist too, on top of any of them
+// (ultima.h).
+//
 // Online, both PCs compute the fight from the same random seed, which the game sets before the
 // stage is loaded. The weather comes from that seed too, so both players see the same one; it
 // reads the seed and never draws from the game's random numbers, which would end the match.
@@ -43,6 +46,7 @@ struct View {
     float strength = 0.0f;
     float seconds = 0.0f; // of the battle; stands still while it is paused
     float light = 1.0f;   // brightness of the scene, 1 as the game has it
+    float mist = 0.0f;    // Ultima's, 0 to 1
     std::array<float, 3> eye{};
     std::array<float, 16> view{};       // world to view, a point is a row vector
     std::array<float, 16> projection{}; // view to clip
