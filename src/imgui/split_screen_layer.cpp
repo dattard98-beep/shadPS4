@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <algorithm>
+
+#include <imgui.h>
+
+#include "core/godzilla/split_screen.h"
+#include "imgui/imgui_layer.h"
+#include "imgui/split_screen_layer.h"
+
+namespace ImGui::SplitScreenPrompt {
+
+namespace {
+
+using Core::Godzilla::SplitScreen::Prompt;
+
+constexpr ImVec4 PlayerColor[2]{{0.45f, 0.75f, 1.00f, 1.0f}, {1.00f, 0.55f, 0.35f, 1.0f}};
+constexpr ImVec4 Dim{0.70f, 0.70f, 0.72f, 1.0f};
+constexpr ImGuiWindowFlags Flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                   ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                   ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize;
+
+void Centered(const char* text, const ImVec4& color, float width) {
+    SetCursorPosX(std::max(GetCursorPosX(), (width - CalcTextSize(text).x) * 0.5f));
+    TextColored(color, "%s", text);
+}
+
+void DrawJoin(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    const float width = std::min(screen.x * 0.6f, screen.y * 0.95f);
+    SetNextWindowPos({screen.x * 0.5f, screen.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+    SetNextWindowSizeConstraints({width, 0.0f}, {width, screen.y});
+    SetNextWindowBgAlpha(0.88f);
+    if (Begin("##split_screen_join", nullptr, Flags)) {
+        const float scale = screen.y / 1080.0f;
+        SetWindowFontScale(2.6f * scale);
+        Centered("SPLIT SCREEN", {1.0f, 1.0f, 1.0f, 1.0f}, width);
+        SetWindowFontScale(1.8f * scale);
+        Spacing();
+        for (int player = 0; player < 2; ++player) {
+            const bool missing = player == 1 && !prompt.controller2;
+            const char* text =
+                player == 0 ? "PLAYER 1   -   press X to join" : "PLAYER 2   -   press X to join";
+            if (missing) {
+                text = "PLAYER 2   -   connect a second controller";
+            } else if (prompt.joined[player]) {
+                text = player == 0 ? "PLAYER 1   -   READY" : "PLAYER 2   -   READY";
+            }
+            Centered(text, prompt.joined[player] && !missing ? PlayerColor[player] : Dim, width);
+        }
+        SetWindowFontScale(1.3f * scale);
+        Spacing();
+        Centered("Player 1: Circle to go back", Dim, width);
+    }
+    End();
+}
+
+void DrawPick(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    const int player = prompt.kind == Prompt::Kind::Pick && prompt.picks == 1 ? 1 : 0;
+    const char* text = "PLAYER 1: choose your kaiju";
+    if (prompt.kind == Prompt::Kind::Stage) {
+        text = "PLAYER 1: choose the map";
+    } else if (prompt.picks == 1) {
+        text = "PLAYER 2: choose your kaiju";
+    }
+    SetNextWindowPos({screen.x * 0.5f, screen.y * 0.03f}, ImGuiCond_Always, {0.5f, 0.0f});
+    SetNextWindowBgAlpha(0.80f);
+    if (Begin("##split_screen_pick", nullptr, Flags)) {
+        SetWindowFontScale(1.6f * screen.y / 1080.0f);
+        TextColored(PlayerColor[player], "%s", text);
+    }
+    End();
+}
+
+void DrawResult(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    SetNextWindowPos({screen.x * 0.5f, screen.y * 0.4f}, ImGuiCond_Always, {0.5f, 0.5f});
+    SetNextWindowBgAlpha(0.80f);
+    if (Begin("##split_screen_result", nullptr, Flags)) {
+        SetWindowFontScale(4.0f * screen.y / 1080.0f);
+        if (prompt.winner == 0) {
+            TextUnformatted("DRAW");
+        } else {
+            TextColored(PlayerColor[prompt.winner - 1], "PLAYER %u WINS!", prompt.winner);
+        }
+    }
+    End();
+}
+
+class PromptLayer final : public Layer {
+public:
+    void Draw() override {
+        const Prompt prompt = Core::Godzilla::SplitScreen::GetPrompt();
+        if (prompt.kind == Prompt::Kind::Join) {
+            DrawJoin(prompt);
+        } else if (prompt.kind == Prompt::Kind::Result) {
+            DrawResult(prompt);
+        } else if (prompt.kind != Prompt::Kind::None) {
+            DrawPick(prompt);
+        }
+    }
+
+    bool ShouldKeepDrawing() override {
+        return Core::Godzilla::SplitScreen::GetPrompt().kind != Prompt::Kind::None;
+    }
+};
+
+PromptLayer g_layer;
+
+} // namespace
+
+void Register() {
+    Layer::AddLayer(&g_layer);
+}
+
+void Unregister() {
+    Layer::RemoveLayer(&g_layer);
+}
+
+} // namespace ImGui::SplitScreenPrompt

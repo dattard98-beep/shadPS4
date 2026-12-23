@@ -9,6 +9,7 @@
 #include "common/singleton.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
+#include "core/godzilla/split_screen.h"
 #include "sdl_window.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderdoc.h"
@@ -129,6 +130,22 @@ static vk::Rect2D FitImage(s32 frame_width, s32 frame_height, s32 swapchain_widt
 
     return MakeImageBlit(frame_width, frame_height, dst_rect.extent.width, dst_rect.extent.height,
                          dst_rect.offset.x, dst_rect.offset.y);
+}
+
+// Split screen: the half of the picture for a view, two pixels apart from the other one. `box`: a
+// picture of the whole one's shape in it.
+[[nodiscard]] static vk::ImageBlit SplitBlit(vk::ImageBlit region, s32 view, bool box) {
+    const s32 left = region.dstOffsets[0].x;
+    const s32 width = region.dstOffsets[1].x - left;
+    const s32 half = std::max((width - 2) / 2, 1);
+    region.dstOffsets[0].x = view == 0 ? left : left + width - half;
+    region.dstOffsets[1].x = region.dstOffsets[0].x + half;
+    if (box) {
+        const s32 quarter = (region.dstOffsets[1].y - region.dstOffsets[0].y) / 4;
+        region.dstOffsets[0].y += quarter;
+        region.dstOffsets[1].y -= quarter;
+    }
+    return region;
 }
 
 // minustwo: F12 screenshots of the game's frame (without the overlay), saved as PNG to the user
@@ -305,7 +322,9 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
       swapchain{instance, window}, runtime{instance, draw_scheduler},
       rasterizer{std::make_unique<Rasterizer>(instance, draw_scheduler, runtime, liverpool)},
       texture_cache{rasterizer->GetTextureCache()} {
-    const u32 num_images = swapchain.GetImageCount();
+    // Split screen keeps up to two frames on screen.
+    const u32 num_images =
+        swapchain.GetImageCount() + (Core::Godzilla::SplitScreen::MayBeUsed() ? 2 : 0);
     const vk::Device device = instance.GetDevice();
 
     // Create presentation frames.
@@ -919,9 +938,13 @@ void Presenter::PresentLoadingFrame() {
 
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
     // Free the frame for reuse
-    const auto free_frame = [&] {
+    const auto free_frame = [&](bool shown) {
         if (!is_reusing_frame) {
             last_submit_frame = frame;
+            if (shown && (frame->split_view >= 0 || split_frames[0] || split_frames[1])) {
+                HoldSplitFrame(frame);
+                return;
+            }
             std::scoped_lock fl{free_mutex};
             free_queue.push(frame);
             free_cv.notify_one();
@@ -931,7 +954,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // minustwo: a minimized window has no pixels on Windows (0x0) or is hidden/occluded; keep the swapchain
     // and skip presenting until the window is restored.
     if (window.IsMinimized() || window.GetWidth() <= 0 || window.GetHeight() <= 0) {
-        free_frame();
+        free_frame(false);
         return;
     }
 
@@ -948,7 +971,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
-            free_frame();
+            free_frame(false);
             return;
         }
     }
@@ -981,6 +1004,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             .baseArrayLayer = 0,
             .layerCount = VK_REMAINING_ARRAY_LAYERS,
         };
+        // Split screen: this frame in its half, the newest frame of the other view in the other.
+        const Frame* const other =
+            frame->split_view >= 0 ? split_frames[frame->split_view ^ 1] : nullptr;
         const std::array pre_barriers{
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eNone,
@@ -1014,10 +1040,41 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         };
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
                                vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
-        cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
-                         vk::ImageLayout::eTransferDstOptimal,
-                         MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
-                         vk::Filter::eLinear);
+        const auto transit_other = [&](vk::AccessFlags src, vk::AccessFlags dst,
+                                       vk::ImageLayout from, vk::ImageLayout to) {
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::DependencyFlagBits::eByRegion, {}, {},
+                                   vk::ImageMemoryBarrier{
+                                       .srcAccessMask = src,
+                                       .dstAccessMask = dst,
+                                       .oldLayout = from,
+                                       .newLayout = to,
+                                       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                       .image = other->image,
+                                       .subresourceRange = color_range,
+                                   });
+        };
+        const auto blit = [&](const Frame& shown) {
+            auto region = MakeImageBlitFit(shown.width, shown.height, extent.width, extent.height);
+            if (shown.split_view >= 0) {
+                const bool box = Core::Godzilla::SplitScreen::GetLayout() ==
+                                 Core::Godzilla::SplitScreen::Layout::Box;
+                region = SplitBlit(region, shown.split_view, box);
+            }
+            cmdbuf.blitImage(shown.image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
+                             vk::ImageLayout::eTransferDstOptimal, region, vk::Filter::eLinear);
+        };
+        blit(*frame);
+        if (other) {
+            transit_other(vk::AccessFlagBits::eMemoryWrite, vk::AccessFlagBits::eTransferRead,
+                          vk::ImageLayout::eGeneral, vk::ImageLayout::eTransferSrcOptimal);
+            blit(*other);
+            transit_other(vk::AccessFlagBits::eTransferRead,
+                          vk::AccessFlagBits::eColorAttachmentWrite,
+                          vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eGeneral);
+        }
         if (VideoCore::ConsumeGameOnlyScreenshotRequests() != 0) {
             CaptureScreenshot(instance, scheduler, cmdbuf, *frame);
         }
@@ -1094,10 +1151,44 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         std::printf("PresentTrace: %s %llu %.3f\n", is_reusing_frame ? "redraw" : "present",
                     static_cast<unsigned long long>(frame->trace_seq), MtPresentTrace::NowMs());
     }
-    free_frame();
+    free_frame(true);
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
     }
+}
+
+// Takes a frame that was just shown and frees those that are no longer on screen.
+void Presenter::HoldSplitFrame(Frame* frame) {
+    std::array<Frame*, 3> done{};
+    size_t count = 0;
+    if (frame->split_view >= 0) {
+        Frame*& held = split_frames[frame->split_view];
+        if (held && held != frame) {
+            done[count++] = held;
+        }
+        held = frame;
+    } else {
+        for (Frame*& held : split_frames) {
+            if (held && held != frame) {
+                done[count++] = held;
+            }
+            held = nullptr;
+        }
+        done[count++] = frame;
+    }
+    if (count == 0) {
+        return;
+    }
+    // A held frame was last read by the presentation before this one, the other view's, which its
+    // own fence knows nothing about.
+    if (const u64 tick = present_scheduler.CurrentTick(); tick > 2) {
+        present_scheduler.Wait(tick - 2);
+    }
+    std::scoped_lock lock{free_mutex};
+    for (size_t i = 0; i < count; ++i) {
+        free_queue.push(done[i]);
+    }
+    free_cv.notify_one();
 }
 
 Frame* Presenter::GetRenderFrame() {
@@ -1112,6 +1203,7 @@ Frame* Presenter::GetRenderFrame() {
         frame = free_queue.front();
         free_queue.pop();
     }
+    frame->split_view = -1;
 
     const vk::Device device = instance.GetDevice();
     vk::Result result{};

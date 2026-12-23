@@ -12,6 +12,7 @@
 #include "imgui/invitation_prompt_layer.h"
 #include "imgui/renderer/imgui_core.h"
 #include "imgui/shadnet_notifications_layer.h"
+#include "imgui/split_screen_layer.h"
 #include "mt_overlay.h"
 
 namespace MtOverlay {
@@ -21,6 +22,7 @@ void Init(const Vulkan::Instance&, vk::Format, u32) {
     ImGui::Friends::Register();
     ImGui::ShadNetNotify::Register();
     ImGui::InvitationPrompt::Register();
+    ImGui::SplitScreenPrompt::Register();
 }
 bool HandleEvent(const SDL_Event&) {
     return false;
