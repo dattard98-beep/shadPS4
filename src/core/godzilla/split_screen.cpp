@@ -41,6 +41,7 @@ constexpr u64 StickX = 0x56bdd0;
 constexpr u64 StickY = 0x56bdf0;
 constexpr u64 SetCamera = 0x600430;
 constexpr u64 UpdateMarkers = 0x5b3d80;
+constexpr u64 UpdateMap = 0x5b12a0;
 constexpr u64 NameFighters = 0x71b88e; // Offline Versus': "Player", "CPU 1" and so on
 
 // Data.
@@ -79,6 +80,14 @@ constexpr u64 CameraFlags = 0x1c8; // bit 0: not drawn
 constexpr u64 LensDirty = 0x560 + 0x3b0;
 constexpr u64 LensAspect = 0x560 + 0x3b8;
 constexpr u64 LensAspectUsed = 0x560 + 0x40 + 0x29c;
+
+// Offsets in the application.
+constexpr u64 StepsDue = 0x330; // from the screen refreshes since the last frame
+constexpr u64 StepsMost = 0x340;
+constexpr u64 StepsHeld = 0x110d0;
+
+// Offsets in the gauges.
+constexpr u64 GaugeOrder = 0x471cc; // fighters: the one it is made for, then the others
 
 // Offsets in a menu.
 constexpr u64 MenuPhase = 0x98;
@@ -121,6 +130,9 @@ float g_screen = 16.0f / 9.0f; // the shape of the whole picture
 u64 g_second_camera = 0;
 s32 g_second_index = 0;
 s32 g_draw_view = FullScreen;
+s32 g_turn = 0;
+u32 g_frames = 0; // with two views
+u32 g_frames_still = 0;
 bool g_active = false;
 bool g_was_active = false;
 
@@ -188,9 +200,15 @@ void SetAspect(u64 camera, float aspect) {
     }
 }
 
+// The game steps as often as the screen was refreshed since its last frame, which can be never.
+bool WillStep(u64 application) {
+    return std::min(Field<s32>(application, StepsDue), Field<s32>(application, StepsMost)) > 0 &&
+           Field<s32>(application, StepsHeld) == 0;
+}
+
 // Before the game steps: pick the camera for this frame, so that all that is worked out for the
 // active camera (markers, billboards) and the picture agree.
-PS4_SYSV_ABI void OnUpdate() {
+PS4_SYSV_ABI void OnUpdate(u64 application) {
     g_active = false;
     g_draw_view = FullScreen;
     if (!SecondCameraListed()) {
@@ -205,19 +223,28 @@ PS4_SYSV_ABI void OnUpdate() {
     g_active = ours && Wanted() && At<u64>(Players + 8) != 0 &&
                Field<u64>(g_second_camera, CameraTarget) != 0 &&
                Field<u64>(first, CameraTarget) != 0;
+    const bool ended = g_was_active && !g_active;
     if (g_active != g_was_active) {
-        LOG_INFO(Core, "Godzilla split screen: {}", g_active ? "two views" : "one view");
+        LOG_INFO(Core, "Godzilla split screen: {} ({} frames, {} without a step)",
+                 g_active ? "two views" : "one view", g_frames, g_frames_still);
         g_was_active = g_active;
     }
     if (!g_active) {
-        if (selected == g_second_index) {
-            Select(0);
+        if (selected == g_second_index || (ended && selected == 0)) {
+            Select(0); // also puts the second camera away again
         }
         SetAspect(first, g_screen);
         return;
     }
-    static s32 turn = 0;
-    turn ^= 1;
+    // The gauges and the map are worked out in a step, for the view it was made for: without one,
+    // draw that view again, or they would be shown to the wrong player for a frame.
+    ++g_frames;
+    if (WillStep(application)) {
+        g_turn ^= 1;
+    } else {
+        ++g_frames_still;
+    }
+    const s32 turn = g_turn;
     Select(turn ? g_second_index : 0);
     // A camera that is not drawn ignores its player's stick: let both listen while they update.
     Field<u32>(first, CameraFlags) &= ~1u;
@@ -560,6 +587,19 @@ PS4_SYSV_ABI void OnMarkers(u64 gauges) {
     }
 }
 
+// In place of the gauges' "update the map": it has the first fighter in its middle.
+PS4_SYSV_ABI void OnMap(u64 gauges) {
+    const bool second = g_active && g_draw_view == 1;
+    auto* const order = &Field<u32>(gauges, GaugeOrder);
+    const std::array<u32, 2> stock{order[0], order[1]};
+    if (second && stock[0] == 0 && stock[1] == 1) {
+        std::swap(order[0], order[1]);
+    }
+    Guest<PS4_SYSV_ABI void (*)(u64)>(UpdateMap)(gauges);
+    order[0] = stock[0];
+    order[1] = stock[1];
+}
+
 using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
                                              u64, u64, u64, u64, u64, u64, u64, u64, u64, u64);
 
@@ -667,6 +707,7 @@ enum SiteId : u32 {
     GaugeCamera3,
     GaugeCamera4,
     Markers,
+    Map,
     SiteCount,
 };
 
@@ -705,6 +746,7 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x5b523a, 5, true,  {0xe8, 0xf1, 0xb1, 0x04, 0x00}, 5},
     {0x5b526d, 5, true,  {0xe8, 0xbe, 0xb1, 0x04, 0x00}, 5},
     {0x5b3cf0, 5, true,  {0xe8, 0x8b, 0x00, 0x00, 0x00}, 5},
+    {0x5b3c9c, 5, true,  {0xe8, 0xff, 0xd5, 0xff, 0xff}, 5},
 }};
 // clang-format on
 
@@ -821,6 +863,8 @@ void Emit(SiteId id, Stub& stub) {
         return HostOnly(stub, reinterpret_cast<const void*>(&OnGaugeCamera));
     case Markers:
         return HostOnly(stub, reinterpret_cast<const void*>(&OnMarkers));
+    case Map:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnMap));
     case LastRow:
     case RowCount:
     case RowHelp:
