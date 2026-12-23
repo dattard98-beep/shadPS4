@@ -5,14 +5,15 @@
 //
 // Each battle rolls its weather when the stage is loaded. The game keeps the fog, the sky, the
 // light and the brightness of a stage in one block that it hands to the materials; this changes
-// the block just before it is handed over, and draws rain and snow over the picture.
+// the block just before it is handed over, and draws rain and snow over the picture. Clouds and
+// lightning are added to the game's sky shader (weather_sky.h), behind everything.
 //
 // Online, both PCs compute the fight from the same random seed, which the game sets before the
 // stage is loaded. The weather comes from that seed too, so both players see the same one; it
 // reads the seed and never draws from the game's random numbers, which would end the match.
 //
 // GZ_WEATHER, or a file weather.txt with the same word in the shadPS4 user folder:
-//   random (default), off, clear, rain, fog, snow, storm. A fixed weather is for offline battles.
+//   random (default), off, clear, rain, fog, snow, storm, snowstorm. A fixed weather is for offline battles.
 // GZ_LIGHTNING=0 leaves out the flashes of a storm.
 
 #pragma once
@@ -31,6 +32,7 @@ enum class Kind : u32 {
     Fog,
     Snow,
     Storm,
+    Snowstorm,
 };
 
 // What the overlay needs to draw rain and snow for the frame the game last drew.
@@ -49,6 +51,9 @@ bool GetView(View& out);
 
 // The weather of a battle; the same on every PC for the same seed and stage.
 Kind Roll(u32 seed, u32 stage);
+
+// The shader recompiler could not add the clouds to the sky shader.
+void SkyShaderUnknown();
 
 // Before the game is loaded: hooks its code, if it is the version this knows.
 bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string* message);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -18,6 +19,8 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/godzilla/weather.h"
+#include "core/godzilla/weather_sky.h"
+#include "core/godzilla/weather_thunder.h"
 
 namespace Core::Godzilla::Weather {
 
@@ -76,6 +79,7 @@ u8* g_image = nullptr;
 Choice g_choice = Choice::Random;
 Kind g_fixed = Kind::Clear;
 bool g_lightning = true;
+std::atomic<bool> g_sky_shader{true};
 
 // Of the battle; used on the game's main thread only.
 Kind g_kind = Kind::Clear;
@@ -123,6 +127,8 @@ const char* Name(Kind kind) {
         return "snow";
     case Kind::Storm:
         return "storm";
+    case Kind::Snowstorm:
+        return "snowstorm";
     default:
         return "clear";
     }
@@ -150,8 +156,9 @@ constexpr Preset Presets[]{
     {},
     {{0.93f, 1.00f, 1.08f}, 0.30f, 0.80f, 0.78f, 20.0f, 620.0f, 0.15f, 0.82f, 0.5f, 0.85f, 1.6f, 0.80f, 0.45f, 80.0f},
     {{1.00f, 1.00f, 1.00f}, 0.40f, 1.10f, 0.86f, 10.0f, 430.0f, 0.35f, 0.95f, 0.6f, 0.95f, 2.0f, 0.95f, 0.30f, 60.0f},
-    {{0.96f, 1.00f, 1.06f}, 0.45f, 1.10f, 0.80f, 20.0f, 560.0f, 0.20f, 0.88f, 0.5f, 1.00f, 1.6f, 0.95f, 0.40f, 90.0f},
+    {{0.96f, 1.00f, 1.06f}, 0.45f, 1.10f, 0.62f, 40.0f, 820.0f, 0.08f, 0.84f, 0.4f, 1.00f, 1.4f, 0.97f, 0.40f, 90.0f},
     {{0.86f, 0.96f, 1.12f}, 0.16f, 0.42f, 0.84f, 20.0f, 560.0f, 0.15f, 0.93f, 0.7f, 0.75f, 1.6f, 0.62f, 0.60f, 60.0f},
+    {{0.94f, 1.00f, 1.07f}, 0.42f, 0.95f, 0.95f, 8.0f, 340.0f, 0.35f, 0.97f, 0.7f, 0.92f, 2.0f, 0.84f, 0.50f, 50.0f},
 };
 // clang-format on
 
@@ -164,27 +171,61 @@ float Strength() {
     return Lerp(p.first, 1.0f, t * t * (3.0f - 2.0f * t));
 }
 
-// Lightning, 0 to 1. The battle is cut in slots of 8 seconds; a slot may hold one strike, which
-// is a flash and a weaker second one. Never more than those two in a second.
-float Lightning() {
-    constexpr u32 SlotSteps = 480;
+// The battle is cut in slots of 5 seconds; a slot may hold one strike, which is a flash and a
+// weaker second one. Never more than those two in a second.
+struct Lightning {
+    Sky::Strike sky;
+    float near = 0.0f; // 0 to 1
+    u32 seed = 0;
+    s32 since = -1; // steps
+
+    // How much of it lights the stage.
+    float Stage() const {
+        return sky.flash * (0.25f + 0.75f * near * near);
+    }
+};
+
+Lightning FindLightning() {
+    constexpr u32 SlotSteps = 300;
+    Lightning found;
     if (g_kind != Kind::Storm || !g_lightning) {
-        return 0.0f;
+        return found;
     }
     const u32 slot = g_steps / SlotSteps;
     const u64 h = Mix(u64(g_seed) << 32 | slot);
-    if (slot == 0 || h % 100 >= 65) {
-        return 0.0f;
+    if (h % 100 >= 72) {
+        return found;
     }
     const s32 since = s32(g_steps % SlotSteps) - s32((h >> 8) % (SlotSteps - 90));
     if (since < 0) {
-        return 0.0f;
+        return found;
     }
-    const float size = 0.55f + 0.45f * float((h >> 24) & 0xff) / 255.0f;
-    const float first = std::exp(-float(since) / 5.0f);
-    const float second = since >= 22 ? 0.6f * std::exp(-float(since - 22) / 9.0f) : 0.0f;
+    found.since = since;
+    found.seed = u32(h >> 32);
+    found.near = float((h >> 24) & 0xff) / 255.0f;
+    const float size = 0.65f + 0.34f * found.near;
+    const float first = std::exp(-float(since) / 6.0f);
+    const float second = since >= 22 ? 0.7f * std::exp(-float(since - 22) / 10.0f) : 0.0f;
     const float flash = size * std::max(first, second);
-    return flash < 0.01f ? 0.0f : flash;
+    found.sky.flash = flash < 0.01f ? 0.0f : flash;
+
+    // Most are before the camera: it is where each player looks, only the time is shared.
+    static u32 placed = 0;
+    static Sky::Strike place;
+    if (placed != found.seed) {
+        placed = found.seed;
+        const u64 camera = At<u64>(ActiveCamera);
+        const float* view = camera ? &Field<float>(camera, CameraView) : nullptr;
+        const float ahead = view ? std::atan2(-view[2], -view[10]) / 6.2831853f : 0.0f;
+        const float random = float((h >> 40) & 0xff) / 255.0f - 0.5f;
+        const bool before = ((h >> 48) & 3) != 0;
+        place.angle = ahead + random * (before ? 0.17f : 1.0f);
+        // Six of ten are bolts, the others stay in the clouds.
+        place.shape = u32((h >> 50) & 7) | ((h >> 53) % 10 < 6 ? Sky::StrikeBolt : 0);
+    }
+    found.sky.angle = place.angle;
+    found.sky.shape = place.shape;
+    return found;
 }
 
 std::array<float, LookValues> Change(const std::array<float, LookValues>& from, float strength,
@@ -269,6 +310,11 @@ PS4_SYSV_ABI void OnOnlineStart() {
 // Every step of a battle, not while it is paused.
 PS4_SYSV_ABI void OnStageStep(u64 stage) {
     ++g_steps;
+    const Lightning lightning = g_in_battle ? FindLightning() : Lightning{};
+    if (lightning.since == 0) {
+        // Sound takes its time: from half a second to four.
+        Thunder::Play(lightning.seed, lightning.near, 0.4f + 3.4f * (1.0f - lightning.near));
+    }
     if (!g_changed) {
         return;
     }
@@ -277,9 +323,17 @@ PS4_SYSV_ABI void OnStageStep(u64 stage) {
     if (!skies || count <= 0 || count > 256) {
         return;
     }
+    std::array<float, 4> sky;
+    std::memcpy(sky.data(), &At<float>(Look + SkyFog * 4), sizeof(sky));
+    if (g_kind != Kind::Fog && g_sky_shader) {
+        const u32 cover = g_kind == Kind::Storm  ? Sky::CoverStorm
+                          : g_kind == Kind::Rain ? Sky::CoverRain
+                                                 : Sky::CoverSnow;
+        sky = {float(g_steps) / StepsPerSecond, 0.0f, Sky::Pack(cover, lightning.sky), sky[3]};
+    }
     for (s32 i = 0; i < count; ++i) {
         if (float* values = Field<float*>(skies, u64(i) * 8)) {
-            std::memcpy(values, &At<float>(Look + SkyFog * 4), 4 * sizeof(float));
+            std::memcpy(values, sky.data(), sizeof(sky));
         }
     }
 }
@@ -309,7 +363,7 @@ PS4_SYSV_ABI void OnLook() {
         }
         return;
     }
-    const float flash = Lightning();
+    const float flash = FindLightning().Stage();
     g_written = Change(g_source, strength, flash);
     std::memcpy(live, g_written.data(), sizeof(g_written));
     At<u8>(LookChanged) |= AllChanged;
@@ -435,22 +489,22 @@ std::string ReadSetting() {
 
 Kind Roll(u32 seed, u32 stage) {
     struct Odds {
-        u32 clear, rain, fog, snow; // of 100; the rest is storm
+        u32 clear, rain, fog, snow, snowstorm; // of 100; the rest is storm
     };
     const auto odds = [stage]() -> Odds {
         switch (stage) {
         case 51: // tutorial
-            return {100, 0, 0, 0};
+            return {100, 0, 0, 0, 0};
         case 40: // Mt. Fuji
         case 41:
-            return {35, 15, 15, 30};
+            return {30, 12, 13, 24, 16};
         case 33: // sea
         case 34:
-            return {40, 25, 15, 0};
+            return {40, 25, 15, 0, 0};
         case 31: // in smog already
-            return {50, 25, 5, 10};
+            return {50, 22, 5, 8, 5};
         default:
-            return {40, 25, 15, 10};
+            return {36, 23, 13, 10, 6};
         }
     }();
     u32 roll = u32(Mix(u64(seed) << 32 | stage) >> 32) % 100;
@@ -466,7 +520,15 @@ Kind Roll(u32 seed, u32 stage) {
         return Kind::Fog;
     }
     roll -= odds.fog;
-    return roll < odds.snow ? Kind::Snow : Kind::Storm;
+    if (roll < odds.snow) {
+        return Kind::Snow;
+    }
+    roll -= odds.snow;
+    return roll < odds.snowstorm ? Kind::Snowstorm : Kind::Storm;
+}
+
+void SkyShaderUnknown() {
+    g_sky_shader = false;
 }
 
 bool GetView(View& out) {
@@ -487,7 +549,8 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         return false;
     }
     g_choice = Choice::Random;
-    for (const Kind kind : {Kind::Clear, Kind::Rain, Kind::Fog, Kind::Snow, Kind::Storm}) {
+    for (const Kind kind :
+         {Kind::Clear, Kind::Rain, Kind::Fog, Kind::Snow, Kind::Storm, Kind::Snowstorm}) {
         if (setting == Name(kind)) {
             g_choice = Choice::Fixed;
             g_fixed = kind;
