@@ -38,6 +38,9 @@ constexpr u64 AddTextOffline = 0x6e4cc0; // Offline Versus' version of the next 
 constexpr u64 AddText = 0x6e5077;        // the game's own, past Offline Versus' hook
 constexpr u64 StickX = 0x56bdd0;
 constexpr u64 StickY = 0x56bdf0;
+constexpr u64 SetCamera = 0x600430;
+constexpr u64 UpdateMarkers = 0x5b3d80;
+constexpr u64 NameFighters = 0x71b88e; // Offline Versus': "Player", "CPU 1" and so on
 
 // Data.
 constexpr u64 Players = 0xac08a0;      // kaiju*[4]
@@ -60,6 +63,12 @@ constexpr u64 ToMainMenu = 0x42cd60;            // loads a menu after a battle a
 constexpr u64 ToVsMenu = 0x438200;
 constexpr u64 OfflineVersusPicks = 0xf3eb02; // Offline Versus 0.2: kaiju picked so far
 constexpr u64 OfflineVersusMatch = 0xf3eb98; // Offline Versus 0.2: a match is on
+
+constexpr u64 FighterNames = 0xe13e5c; // as the gauges show them
+constexpr u64 FighterNameBytes = 0x24;
+constexpr u64 Fighters = 0xb9aa10;
+constexpr u64 FighterBytes = 0xd0;
+constexpr u64 FighterMarker = 0xc4; // where the gauges mark it, -960 to 960
 
 constexpr u32 BattleCameraTask = 0x601;
 
@@ -481,6 +490,74 @@ PS4_SYSV_ABI u32 OnNextMenu() {
     return Guest<PS4_SYSV_ABI u32 (*)()>(ours ? ToVsMenu : ToMainMenu)();
 }
 
+// After Offline Versus has named the fighters of a battle, before the gauges are made.
+PS4_SYSV_ABI void OnNamed() {
+    if (g_session != Session::Joined || At<s32>(Online) != 0 || At<s32>(Pad2Handle) < 0) {
+        return;
+    }
+    constexpr std::array<std::string_view, 2> Names{"Player 1", "Player 2"};
+    for (u64 i = 0; i < Names.size(); ++i) {
+        char* name = &At<char>(FighterNames + i * FighterNameBytes);
+        std::memset(name, 0, FighterNameBytes);
+        std::memcpy(name, Names[i].data(), Names[i].size());
+    }
+}
+
+// A half of the screen is half as wide as the picture the gauges are made for. All that a battle
+// between two shows is in the left half of that picture: show that half, not all of it squeezed.
+bool GaugesAreHalved() {
+    return g_active && g_layout == Layout::Fill;
+}
+
+// In place of the gauges' "set the camera". `camera` begins with its matrices, which are for row
+// vectors: view, projection and both.
+PS4_SYSV_ABI void OnGaugeCamera(u64 graphics, u64 camera) {
+    constexpr u64 Projection = 0x30;
+    constexpr u64 Both = 0x70;
+    if (GaugesAreHalved()) {
+        // The game keeps the pointer until the next camera is set.
+        struct alignas(16) Copy {
+            std::array<u8, 0x100> bytes;
+        };
+        static std::array<Copy, 16> copies;
+        static u32 next = 0;
+        auto& copy = copies[next++ % copies.size()];
+        std::memcpy(copy.bytes.data(), reinterpret_cast<const void*>(camera), copy.bytes.size());
+        for (const u64 matrix : {Projection, Both}) {
+            for (u64 row = 0; row < 4; ++row) {
+                float x;
+                float w;
+                u8* const at = copy.bytes.data() + matrix + row * 16;
+                std::memcpy(&x, at, 4);
+                std::memcpy(&w, at + 12, 4);
+                x = x * 2.0f + w;
+                std::memcpy(at, &x, 4);
+            }
+        }
+        camera = reinterpret_cast<u64>(copy.bytes.data());
+    }
+    Guest<PS4_SYSV_ABI void (*)(u64, u64)>(SetCamera)(graphics, camera);
+}
+
+// In place of the gauges' "move the marks over the fighters": those have to stay over them.
+PS4_SYSV_ABI void OnMarkers(u64 gauges) {
+    const auto update = Guest<PS4_SYSV_ABI void (*)(u64)>(UpdateMarkers);
+    if (!GaugesAreHalved()) {
+        update(gauges);
+        return;
+    }
+    std::array<float, 4> stock;
+    for (u64 i = 0; i < stock.size(); ++i) {
+        float& x = At<float>(Fighters + i * FighterBytes + FighterMarker);
+        stock[i] = x;
+        x = std::clamp(x, -844.0f, 844.0f) * 0.5f - 480.0f;
+    }
+    update(gauges);
+    for (u64 i = 0; i < stock.size(); ++i) {
+        At<float>(Fighters + i * FighterBytes + FighterMarker) = stock[i];
+    }
+}
+
 using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
                                              u64, u64, u64, u64, u64, u64, u64, u64, u64, u64);
 
@@ -582,6 +659,12 @@ enum SiteId : u32 {
     BattleLost,
     LeaveBattle,
     NextMenu,
+    NamesSet,
+    GaugeCamera1,
+    GaugeCamera2,
+    GaugeCamera3,
+    GaugeCamera4,
+    Markers,
     SiteCount,
 };
 
@@ -614,6 +697,12 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x54381f, 10, true, {0xc7, 0x83, 0x98, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00}, 10},
     {0x545175, 5, true,  {0xe8, 0xe6, 0x64, 0xf1, 0xff}, 5},
     {0x54523d, 5, true,  {0xe8, 0x1e, 0x7b, 0xee, 0xff}, 5},
+    {0x56c5ea, 5, true,  {0xe8, 0x9f, 0xf2, 0x1a, 0x00}, 5}, // Offline Versus'
+    {0x5b51ac, 5, true,  {0xe8, 0x7f, 0xb2, 0x04, 0x00}, 5},
+    {0x5b51f0, 5, true,  {0xe8, 0x3b, 0xb2, 0x04, 0x00}, 5},
+    {0x5b523a, 5, true,  {0xe8, 0xf1, 0xb1, 0x04, 0x00}, 5},
+    {0x5b526d, 5, true,  {0xe8, 0xbe, 0xb1, 0x04, 0x00}, 5},
+    {0x5b3cf0, 5, true,  {0xe8, 0x8b, 0x00, 0x00, 0x00}, 5},
 }};
 // clang-format on
 
@@ -712,6 +801,24 @@ void Emit(SiteId id, Stub& stub) {
         return;
     case NextMenu:
         return HostOnly(stub, reinterpret_cast<const void*>(&OnNextMenu));
+    case NamesSet:
+        // The code around keeps values in registers and has no aligned stack.
+        stub.Put({0x55, 0x48, 0x89, 0xe5, 0x57, 0x56, 0x52, 0x51}); // push rbp, ..., rcx
+        stub.Put({0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53}); // push r8 ... r11
+        stub.Put({0x48, 0x83, 0xe4, 0xf0, 0xe8});                   // and rsp, -16; call
+        stub.Rel32(g_image + (NameFighters - LinkBase));
+        stub.Call(reinterpret_cast<const void*>(&OnNamed));
+        stub.Put({0x48, 0x8d, 0x65, 0xc0});                         // lea rsp, [rbp - 64]
+        stub.Put({0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58}); // pop r11 ... r8
+        stub.Put({0x59, 0x5a, 0x5e, 0x5f, 0x5d, 0xc3});             // pop rcx, ..., rbp; ret
+        return;
+    case GaugeCamera1:
+    case GaugeCamera2:
+    case GaugeCamera3:
+    case GaugeCamera4:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnGaugeCamera));
+    case Markers:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnMarkers));
     case LastRow:
     case RowCount:
     case RowHelp:
