@@ -90,7 +90,7 @@ u32 g_steps = 0;
 bool g_in_battle = false;
 Kind g_rolled = Kind::Clear; // before a fighter brought another one
 bool g_mist = false;         // Godzilla Ultima's, with any weather
-u32 g_mist_from = 0;         // step
+s64 g_mist_from = 0;         // step; before the battle if it was chosen early in it
 bool g_ultima = false;       // fights
 bool g_snow_goji = false;
 
@@ -204,10 +204,10 @@ struct Mist {
 constexpr Mist RedMist{};
 
 float MistStrength() {
-    if (!g_in_battle || !g_mist || g_steps < g_mist_from) {
+    if (!g_in_battle || !g_mist || s64(g_steps) < g_mist_from) {
         return 0.0f;
     }
-    const float seconds = float(g_steps - g_mist_from) / StepsPerSecond;
+    const float seconds = float(s64(g_steps) - g_mist_from) / StepsPerSecond;
     const float t = std::min(seconds / 30.0f, 1.0f);
     // Mostly there when the battle begins; it never appears all at once.
     return std::min(seconds / 1.5f, 1.0f) * Lerp(0.65f, 1.0f, t * t * (3.0f - 2.0f * t));
@@ -483,7 +483,7 @@ void OnPause(bool chosen) {
         const bool mist = g_mist;
         LookForMods();
         if (g_mist && !mist) {
-            g_mist_from = g_steps - 30 * u32(StepsPerSecond); // all of it at once
+            g_mist_from = s64(g_steps) - 30 * s64(StepsPerSecond); // all of it at once
         }
         LOG_INFO(Core, "Godzilla weather: {}{} chosen in the pause menu", Name(g_kind),
                  g_mist ? " with red mist" : "");
