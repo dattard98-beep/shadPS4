@@ -927,6 +927,8 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/godzilla/weather.h
               src/core/godzilla/weather_ground.h
               src/core/godzilla/weather_sky.h
+              src/core/godzilla/weather_menu.cpp
+              src/core/godzilla/weather_menu.h
               src/core/godzilla/weather_thunder.cpp
               src/core/godzilla/weather_thunder.h
               src/core/godzilla/pac.cpp
