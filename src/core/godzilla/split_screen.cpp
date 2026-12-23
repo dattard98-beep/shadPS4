@@ -854,6 +854,10 @@ bool MayBeUsed() {
     return ReadLayout() != Layout::Off;
 }
 
+s32 DrawnView() {
+    return g_draw_view;
+}
+
 Layout GetLayout() {
     return g_layout;
 }

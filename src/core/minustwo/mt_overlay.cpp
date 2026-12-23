@@ -13,12 +13,14 @@
 #include "imgui/renderer/imgui_core.h"
 #include "imgui/shadnet_notifications_layer.h"
 #include "imgui/split_screen_layer.h"
+#include "imgui/weather_layer.h"
 #include "mt_overlay.h"
 
 namespace MtOverlay {
 
 void Init(const Vulkan::Instance&, vk::Format, u32) {
     ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
+    ImGui::WeatherOverlay::Register();
     ImGui::Friends::Register();
     ImGui::ShadNetNotify::Register();
     ImGui::InvitationPrompt::Register();

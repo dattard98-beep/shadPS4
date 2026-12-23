@@ -20,6 +20,7 @@
 #include "core/godzilla/mirror_patch.h"
 #include "core/godzilla/skin_select.h"
 #include "core/godzilla/split_screen.h"
+#include "core/godzilla/weather.h"
 #include "core/libraries/error_codes.h"
 #include "core/loader/dwarf.h"
 #include "core/memory.h"
@@ -185,6 +186,16 @@ void Module::ApplyGodzillaMirrorPatch() {
             },
             &message);
         LOG_INFO(Core_Linker, "Godzilla: {}", message);
+        if (serial == "CUSA02046") {
+            Core::Godzilla::Weather::Apply(
+                code, phdr.p_filesz,
+                [this](u64 size) {
+                    return AllocateTrampolineMemory(reinterpret_cast<void*>(base_virtual_addr),
+                                                    size);
+                },
+                &message);
+            LOG_INFO(Core_Linker, "Godzilla: {}", message);
+        }
 #endif
         return;
     }
