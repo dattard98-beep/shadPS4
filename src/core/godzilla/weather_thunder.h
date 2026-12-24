@@ -17,4 +17,8 @@ std::vector<float> Make(u32 seed, float near);
 // Plays one after `delay` seconds, without holding up the caller.
 void Play(u32 seed, float near, float delay);
 
+// Of all sounds of the weather: 0 to 100, on top of the emulator's own volume.
+void SetVolume(int percent);
+float Gain();
+
 } // namespace Core::Godzilla::Weather::Thunder

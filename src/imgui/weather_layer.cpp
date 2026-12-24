@@ -10,6 +10,7 @@
 #include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
 #include "core/godzilla/weather_menu.h"
+#include "core/godzilla/skin_select.h"
 #include "imgui/imgui_layer.h"
 #include "imgui/weather_layer.h"
 
@@ -186,6 +187,7 @@ Picture PictureOf(const View& view, const ImVec2& screen, s32 half) {
 class WeatherLayer final : public Layer {
 public:
     void Draw() override {
+        Core::Godzilla::SkinSelect::CheckWeatherVolume();
         const auto views = Core::Godzilla::Weather::GetViews();
         const ImVec2 screen = GetIO().DisplaySize;
         if (screen.x <= 0.0f || screen.y <= 0.0f ||

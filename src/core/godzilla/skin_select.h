@@ -9,6 +9,7 @@
 // place of the 'a'. The choice only exists on that player's PC, so mod sync sends it along.
 
 #pragma once
+#include <string_view>
 
 #include "common/types.h"
 
@@ -19,5 +20,10 @@ void SetTable(const volatile u8* table);
 
 // Letter of the file the local game loads for this kaiju: 'a', or the picked skin's letter.
 char Letter(u8 monster);
+void RegisterOptions(u8* data);
+void CheckWeatherVolume();
+bool Enabled();
+bool Streaming();
+void CharacterOpened(std::string_view path, bool supported);
 
 } // namespace Core::Godzilla::SkinSelect

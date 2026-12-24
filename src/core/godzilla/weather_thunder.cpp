@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <random>
@@ -107,12 +108,27 @@ std::vector<float> Make(u32 seed, float near) {
     return out;
 }
 
+namespace {
+std::mutex mutex;
+SDL_AudioDeviceID device = 0;
+std::vector<SDL_AudioStream*> playing;
+std::atomic<int> volume{100};
+} // namespace
+
+float Gain() {
+    return float(EmulatorSettings.GetVolumeSlider()) * 0.01f * (float(volume.load()) * 0.01f);
+}
+
+void SetVolume(int percent) {
+    std::scoped_lock lock{mutex};
+    volume = std::clamp(percent, 0, 100);
+    for (auto* stream : playing)
+        SDL_SetAudioStreamGain(stream, Gain());
+    LOG_INFO(Core, "Godzilla weather: volume {}%", volume.load());
+}
+
 void Play(u32 seed, float near, float delay) {
     std::thread{[seed, near, delay] {
-        static std::mutex mutex;
-        static SDL_AudioDeviceID device = 0;
-        static std::vector<SDL_AudioStream*> playing;
-
         auto sound = Make(seed, near);
         const u32 silence = u32(std::max(delay, 0.0f) * SampleRate) * 2;
         sound.insert(sound.begin(), silence, 0.0f);
@@ -138,7 +154,7 @@ void Play(u32 seed, float near, float delay) {
         if (!stream) {
             return;
         }
-        SDL_SetAudioStreamGain(stream, float(EmulatorSettings.GetVolumeSlider()) * 0.01f);
+        SDL_SetAudioStreamGain(stream, Gain());
         SDL_BindAudioStream(device, stream);
         SDL_PutAudioStreamData(stream, sound.data(), s32(sound.size() * sizeof(float)));
         SDL_FlushAudioStream(stream);
