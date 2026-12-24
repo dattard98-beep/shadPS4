@@ -552,16 +552,8 @@ PS4_SYSV_ABI void OnStageStep(u64 stage) {
     WriteSky(stage, lightning);
 }
 
-// The sky has values of its own.
-void WriteSky(u64 stage, const Lightning& lightning) {
-    if (!g_changed && !g_sky_changed) {
-        return;
-    }
-    const s32 count = Field<s32>(stage, StageSkyCount);
-    const u64 skies = Field<u64>(stage, StageSkies);
-    if (!skies || count <= 0 || count > 256) {
-        return;
-    }
+// The sky has values of its own: the look's, or those for the clouds in its shader.
+std::array<float, 4> SkyValues(const Lightning& lightning) {
     std::array<float, 4> sky;
     std::memcpy(sky.data(), &At<float>(Look + SkyFog * 4), sizeof(sky));
     // Mist hangs in clouds, whatever the weather is.
@@ -572,12 +564,35 @@ void WriteSky(u64 stage, const Lightning& lightning) {
                                                  : Sky::CoverSnow;
         sky = {float(g_steps) / StepsPerSecond, 0.0f, Sky::Pack(cover, lightning.sky), sky[3]};
     }
-    g_sky_changed = g_changed;
+    return sky;
+}
+
+void CopyToSkies(u64 stage, const std::array<float, 4>& sky) {
+    const s32 count = Field<s32>(stage, StageSkyCount);
+    const u64 skies = Field<u64>(stage, StageSkies);
+    if (!skies || count <= 0 || count > 256) {
+        return;
+    }
     for (s32 i = 0; i < count; ++i) {
         if (float* values = Field<float*>(skies, u64(i) * 8)) {
             std::memcpy(values, sky.data(), sizeof(sky));
         }
     }
+}
+
+void WriteSky(u64 stage, const Lightning& lightning) {
+    if (!g_changed && !g_sky_changed) {
+        return;
+    }
+    CopyToSkies(stage, SkyValues(lightning));
+    g_sky_changed = g_changed;
+}
+
+// In place of the game's own copies of the look to the sky, each step and when a stage begins.
+// The GPU thread reads the values at any time: were the game's there even for a moment, the sky
+// of the stage without weather flashed up for a frame.
+PS4_SYSV_ABI void OnGameSky(u64 stage) {
+    CopyToSkies(stage, SkyValues(g_changed && g_in_battle ? FindLightning() : Lightning{}));
 }
 
 // Every drawn frame, before the look is handed to the materials.
@@ -692,6 +707,20 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x58a062, {0x48, 0x8d, 0x05, 0x97, 0x03, 0x00, 0x00}, 7, 0},
 }};
 
+// The game's loops over the skies of a stage: `call stub; jmp behind the loop` in their place.
+struct SkySite {
+    u64 address;
+    std::array<u8, 7> expected;
+    u64 end;                        // where it goes on
+    std::array<u8, 3> stage_to_rdi; // mov rdi, the register that has the stage
+};
+
+constexpr std::array<SkySite, 3> SkySites{{
+    {0x592496, {0x49, 0x8b, 0x8f, 0x08, 0x03, 0x00, 0x00}, 0x5924de, {0x4c, 0x89, 0xff}}, // r15
+    {0x592703, {0x48, 0x8d, 0x15, 0xd6, 0x5c, 0x88, 0x00}, 0x59274e, {0x48, 0x89, 0xdf}}, // rbx
+    {0x591192, {0x48, 0x8d, 0x15, 0x47, 0x72, 0x88, 0x00}, 0x5911de, {0x4c, 0x89, 0xf7}}, // r14
+}};
+
 constexpr u32 StubBytes = 64;
 
 const void* Host(u32 site) {
@@ -742,6 +771,16 @@ bool EmitStub(u8* stub, u32 site) {
     const s32 rel32 = s32(rel);
     std::memcpy(p, &rel32, 4);
     return FitsRel32(rel);
+}
+
+void EmitSkyStub(u8* p, const SkySite& site) {
+    std::memcpy(p, site.stage_to_rdi.data(), 3);
+    const std::array<u8, 6> before{0x48, 0x83, 0xec, 0x08, 0x48, 0xb8}; // sub rsp, 8; movabs rax
+    std::memcpy(p + 3, before.data(), before.size());
+    const u64 host = reinterpret_cast<u64>(&OnGameSky);
+    std::memcpy(p + 9, &host, 8);
+    const std::array<u8, 7> after{0xff, 0xd0, 0x48, 0x83, 0xc4, 0x08, 0xc3}; // call; add rsp; ret
+    std::memcpy(p + 17, after.data(), after.size());
 }
 
 std::string ReadSetting() {
@@ -866,7 +905,17 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
             return false;
         }
     }
-    u8* stubs = allocate(u64(SiteCount) * StubBytes);
+    for (const auto& site : SkySites) {
+        const u64 at = site.address - LinkBase;
+        if (at + site.expected.size() > size ||
+            std::memcmp(code + at, site.expected.data(), site.expected.size()) != 0) {
+            *message = fmt::format("weather: the code at {:#x} is not as expected (another patch "
+                                   "or game version); not used",
+                                   site.address);
+            return false;
+        }
+    }
+    u8* stubs = allocate(u64(SiteCount + SkySites.size()) * StubBytes);
     if (!stubs) {
         *message = "weather: no room for its code";
         return false;
@@ -882,6 +931,24 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
             return false;
         }
         targets[i] = s32(rel);
+    }
+    std::array<s32, SkySites.size()> sky_targets{};
+    for (u32 i = 0; i < SkySites.size(); ++i) {
+        u8* stub = stubs + (SiteCount + i) * StubBytes;
+        const s64 rel = stub - (code + (SkySites[i].address - LinkBase) + 5);
+        if (!FitsRel32(rel)) {
+            *message = "weather: its code is out of the game's reach";
+            return false;
+        }
+        EmitSkyStub(stub, SkySites[i]);
+        sky_targets[i] = s32(rel);
+    }
+    for (u32 i = 0; i < SkySites.size(); ++i) {
+        u8* at = code + (SkySites[i].address - LinkBase);
+        at[0] = 0xe8;
+        std::memcpy(at + 1, &sky_targets[i], 4);
+        at[5] = 0xeb;
+        at[6] = u8(SkySites[i].end - (SkySites[i].address + 7));
     }
     for (u32 i = 0; i < SiteCount; ++i) {
         const u32 operand = Sites[i].target == 0 ? 3 : 1;
