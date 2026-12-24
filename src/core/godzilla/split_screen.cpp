@@ -624,6 +624,18 @@ PS4_SYSV_ABI void OnMap(u64 gauges) {
 using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
                                              u64, u64, u64, u64, u64, u64, u64, u64, u64, u64);
 
+// Only the VS MODE menu's text texture is this high, see weather_menu.cpp.
+bool RoomForRows(u64 lines) {
+    const u64 fonts = Field<u64>(lines, 0x3d0);
+    for (u64 at = fonts ? Field<u64>(fonts, 0) : 0; at && at != fonts; at = Field<u64>(at, 0)) {
+        const u64 font = Field<u64>(at, 0x10);
+        if (Field<u16>(font, 0) == 0) {
+            return Field<u16>(Field<u64>(font, 8), 2) >= 2048;
+        }
+    }
+    return false;
+}
+
 // In place of the game's "add a line of text to a menu". Passes on what may be stack arguments,
 // as Offline Versus does.
 PS4_SYSV_ABI u64 OnAddText(u64 menu, u32 id, u64 group, const char* text, const float* position,
@@ -633,7 +645,7 @@ PS4_SYSV_ABI u64 OnAddText(u64 menu, u32 id, u64 group, const char* text, const 
                                                               a, b, c, d, e, f, g, h, i, j, k);
     // The VS MODE menu's last stock row; Offline Versus puts its own 30 below, ours goes under it.
     if (id == LastStockRow && u32(group) == 0 && text && position && position[0] == -1365.0f &&
-        position[1] == 312.0f) {
+        position[1] == 312.0f && RoomForRows(menu)) {
         if (Guest<PS4_SYSV_ABI u64 (*)(u64, u32)>(FindText)(menu, SplitRow)) {
             LOG_WARNING(Core, "Godzilla split screen: the menu already has a text {}", SplitRow);
         }
