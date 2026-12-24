@@ -15,8 +15,9 @@
 
 namespace Core::Godzilla::SkinSelect {
 
-// Called at load with the address of the mod's table when its patch is in the game code.
-void SetTable(const volatile u8* table);
+// Called at load with the address of the mod's table when its patch is in the game code, and how
+// many kaiju it is for: the game's 24, or 40 with custom characters.
+void SetTable(const volatile u8* table, u8 size);
 
 // Letter of the file the local game loads for this kaiju: 'a', or the picked skin's letter.
 char Letter(u8 monster);

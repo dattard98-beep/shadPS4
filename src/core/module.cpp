@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -166,18 +167,28 @@ void Module::ApplyGodzillaMirrorPatch() {
                                                      0x48, 0x89, 0xfb, 0x41, 0x89, 0xd4};
         static constexpr u64 SkinHookAt = 0x64f520;
         static constexpr u64 SkinTableAt = 0xb3e500;
-        if (serial == "CUSA02046" && SkinTableAt + 0x18 <= aligned_base_size &&
-            SkinHookAt + SkinHook.size() <= GetAlignedSize(phdr) &&
+        // cmp r12d, <number of kaiju>: 0x18, or 0x28 when Skin Select has custom characters.
+        static constexpr std::array<u8, 3> SkinCount{0x41, 0x83, 0xfc};
+        static constexpr u64 SkinCountAt = 0x64f541;
+        static constexpr u8 SkinTableMost = 0x28;
+        if (serial == "CUSA02046" && SkinTableAt + SkinTableMost <= aligned_base_size &&
+            SkinCountAt + SkinCount.size() < GetAlignedSize(phdr) &&
             std::memcmp(code + SkinHookAt, SkinHook.data(), SkinHook.size()) == 0) {
+            u8 kaiju = 0x18;
+            if (std::memcmp(code + SkinCountAt, SkinCount.data(), SkinCount.size()) == 0) {
+                kaiju = std::clamp(code[SkinCountAt + SkinCount.size()], kaiju, SkinTableMost);
+            }
             Core::Godzilla::SkinSelect::SetTable(
-                reinterpret_cast<const volatile u8*>(base_virtual_addr + SkinTableAt));
+                reinterpret_cast<const volatile u8*>(base_virtual_addr + SkinTableAt), kaiju);
             constexpr u64 options_at = 0xb3e200;
             auto* options = reinterpret_cast<u8*>(base_virtual_addr + options_at);
             if (serial == "CUSA02046" && options_at + 112 <= aligned_base_size &&
                 std::memcmp(options + 4, "GZVOL1", 6) == 0) {
                 Core::Godzilla::SkinSelect::RegisterOptions(options);
             }
-            LOG_INFO(Core_Linker, "Godzilla: Kaiju Skin Select found; picked skins are shared online");
+            LOG_INFO(Core_Linker,
+                     "Godzilla: Kaiju Skin Select found ({} kaiju); picked skins are shared online",
+                     kaiju);
         }
         if (applied) {
             LOG_INFO(Core_Linker, "Godzilla: {}", message);
