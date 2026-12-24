@@ -29,7 +29,6 @@ namespace {
 constexpr u64 LinkBase = 0x400000;
 constexpr u64 GetTask = 0x57cf90;
 constexpr u64 FindText = 0x43f250;
-constexpr u64 FrameCounter = 0xe183e0 + 0x37c;
 constexpr u64 OnlineState = 0xac3350; // non-zero in an online battle (weather.cpp Online)
 constexpr u64 PlayerNumbers = 0xb9aa10 + 0x2793c0; // in the records of the players, online
 constexpr u64 PlayerRecordBytes = 0x28;
@@ -234,12 +233,13 @@ PS4_SYSV_ABI u64 OnAddText(u64 lines, u32 id, u64 group, const char* text, const
     return result;
 }
 
-// In place of reading the frame counter for this player's record.
-PS4_SYSV_ABI u32 OnPlayerNumber() {
-    const u32 number = At<u32>(FrameCounter);
-    // Offline there is nobody to send the weather to, and the game also reads this counter to
-    // animate the menu's text; leaving it untouched keeps the VS and Offline Versus names, and the
-    // player name, from being drawn with the wrong glyphs. Online it must still travel.
+// In place of `mov eax, [rax + 0x37c]`. The stub hands us the value it read with the game's own
+// rax: the player name and the highlighted VS row each carry their own per-element counter, so the
+// old single global read garbled exactly those while the static list stayed clean. Online we fold
+// the weather choice into the high byte so it rides along in the number every player sends;
+// offline, and for every element, we return the value untouched so the names and the player name
+// stay clean.
+PS4_SYSV_ABI u32 PlayerNumberPick(u32 number) {
     if (At<s32>(OnlineState) == 0) {
         return number;
     }
@@ -398,8 +398,10 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     PutAddress(p, &OnAddText);
     Put(p, {0xff, 0xe0}); // the caller's stack arguments stay where they are
     p = number_stub;
-    PutAddress(p, &OnPlayerNumber);
-    Put(p, {0xff, 0xe0});
+    Put(p,
+        {0x8b, 0xb8, 0x7c, 0x03, 0x00, 0x00}); // mov edi, [rax + 0x37c]: the true per-element value
+    PutAddress(p, &PlayerNumberPick);
+    Put(p, {0xff, 0xe0}); // jmp rax
     // The begin of the game's own function, for when no other patch is there.
     p = text_stock;
     std::memcpy(p, StockText.data(), StockText.size());
