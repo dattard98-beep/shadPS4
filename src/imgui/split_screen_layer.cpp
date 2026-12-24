@@ -93,6 +93,9 @@ void DrawResult(const Prompt& prompt) {
 class PromptLayer final : public Layer {
 public:
     void Draw() override {
+        if (GetIO().DisplaySize.x <= 0.0f || GetIO().DisplaySize.y <= 0.0f) {
+            return; // the window is minimized; text of size 0 stops the emulator
+        }
         const Prompt prompt = Core::Godzilla::SplitScreen::GetPrompt();
         if (prompt.kind == Prompt::Kind::Join) {
             DrawJoin(prompt);
