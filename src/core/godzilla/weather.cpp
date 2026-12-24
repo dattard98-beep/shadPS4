@@ -22,6 +22,7 @@
 #include "core/godzilla/mod_fighters.h"
 #include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
+#include "core/godzilla/weather_ambience.h"
 #include "core/godzilla/weather_ground.h"
 #include "core/godzilla/weather_menu.h"
 #include "core/godzilla/weather_sky.h"
@@ -120,6 +121,7 @@ struct Falling {
     float still = 0.0f; // seconds without a step
     float extra = 0.0f; // seconds rain and snow fell without steps
     float shown = 1.0f; // 0: they are hidden
+    bool moves = true;  // false: they stand still or are hidden, and make no sound
 };
 Falling g_falling;
 
@@ -388,13 +390,14 @@ void UpdateFalling(const View& last, u64 camera, float seconds) {
         f.still += seconds;
     }
     constexpr float Hitch = 0.25f; // a slow frame is no cutscene
-    bool visible = f.still < Hitch || WeatherMenu::GetPanel().visible;
+    f.moves = f.still < Hitch;
+    bool visible = f.moves || WeatherMenu::GetPanel().visible;
     if (!visible && camera &&
         (std::memcmp(last.eye.data(), &Field<float>(camera, CameraEye), sizeof(last.eye)) != 0 ||
          std::memcmp(last.view.data(), &Field<float>(camera, CameraView), sizeof(last.view)) !=
              0)) {
         f.extra += seconds;
-        visible = true;
+        f.moves = visible = true;
     }
     const float most = seconds * 5.0f;
     f.shown = std::clamp(f.shown + (visible ? most : -most), 0.0f, 1.0f);
@@ -408,6 +411,7 @@ void Publish(float strength, float light, float mist, float seconds) {
     View& view = g_views.view[index];
     const u64 camera = At<u64>(ActiveCamera);
     UpdateFalling(view, camera, seconds);
+    Ambience::Set(g_kind, g_falling.moves ? strength : 0.0f);
     view.kind = g_kind;
     view.strength = strength * g_falling.shown;
     view.seconds = float(g_steps) / StepsPerSecond + g_falling.extra;
