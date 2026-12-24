@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <fstream>
 #include <mutex>
@@ -81,24 +83,22 @@ void CheckWeatherVolume() {
     if (!(std::ofstream{VolumePath()} << level << '\n'))
         LOG_WARNING(Core, "Unable to save weather volume");
 }
-void CharacterOpened(std::string_view path, bool supported) {
+void SetTheme(u32 monster, ThemeChoice choice, u32 slot) {
     auto* data = options.load();
-    if (!data || path.size() != 18 || !path.starts_with("/app0/ch") || !path.ends_with("_00.pac"))
+    if (!data || monster >= ThemeMonsters) {
         return;
-    const int id = (path[8] - '0') * 10 + path[9] - '0';
-    struct Theme {
-        int id;
-        u32 slot;
-    };
-    constexpr Theme themes[]{{4, 11}, {5, 12}, {13, 24}, {14, 13}, {19, 30}};
-    for (const auto& theme : themes) {
-        if (theme.id != id)
-            continue;
-        const u32 cue =
-            supported ? 0x20000000u | (u32(id) << 21) | theme.slot : 0x20000000u | u32(id + 5);
-        auto& entry = reinterpret_cast<u32*>(data + 16)[id];
-        std::atomic_ref<u32>(entry).store(cue);
-        LOG_INFO(Core, "Godzilla music: {} theme {:#x}", path, cue);
     }
+    static std::array<u32, ThemeMonsters> before{};
+    static std::once_flag once;
+    u32* const themes = reinterpret_cast<u32*>(data + 16);
+    std::call_once(once, [&] { std::copy_n(themes, ThemeMonsters, before.begin()); });
+    u32 theme = before[monster];
+    if (choice == ThemeChoice::OwnMusic) {
+        theme = 0x20000000u | (monster << 21) | slot;
+    } else if (choice == ThemeChoice::Game) {
+        theme = 0x20000000u | (monster + 5);
+    }
+    std::atomic_ref<u32>(themes[monster]).store(theme);
+    LOG_INFO(Core, "Godzilla music: monster {} theme {:#x}", monster, theme);
 }
 } // namespace Core::Godzilla::SkinSelect
