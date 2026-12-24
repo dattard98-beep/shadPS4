@@ -36,13 +36,11 @@ constexpr u64 EndFrame = 0x6463a0;
 constexpr u64 ReadMenuInput = 0x41d580;
 constexpr u64 FindText = 0x43f250;
 constexpr u64 AddTextOffline = 0x6e4cc0; // Offline Versus' version of the next one
-constexpr u64 AddText = 0x6e5077;        // the game's own, past Offline Versus' hook
 constexpr u64 StickX = 0x56bdd0;
 constexpr u64 StickY = 0x56bdf0;
 constexpr u64 SetCamera = 0x600430;
 constexpr u64 UpdateMarkers = 0x5b3d80;
 constexpr u64 UpdateMap = 0x5b12a0;
-constexpr u64 NameFighters = 0x71b88e; // Offline Versus': "Player", "CPU 1" and so on
 
 // Data.
 constexpr u64 Players = 0xac08a0;      // kaiju*[4]
@@ -60,11 +58,12 @@ constexpr u64 CancelButton = AcceptButton + 4;
 constexpr u64 OfflineVersusChosen = 0xf3eb9c;   // its screens are the ones being used
 constexpr u64 OfflineVersusMode = 0xf3f7ac;     // 0: King of the Monsters
 constexpr u64 OfflineVersusList = 0xf3f7ad;     // 1: its modes, 2: its difficulties
+constexpr u64 OfflineVersusRules = 0xf3f7ae;    // 0.3: which of its new modes, 0 for none
 constexpr u64 OfflineVersusSettings = 0xf3ff90; // -> [3]: the difficulty
 constexpr u64 ToMainMenu = 0x42cd60;            // loads a menu after a battle and gives its number
 constexpr u64 ToVsMenu = 0x438200;
-constexpr u64 OfflineVersusPicks = 0xf3eb02; // Offline Versus 0.2: kaiju picked so far
-constexpr u64 OfflineVersusMatch = 0xf3eb98; // Offline Versus 0.2: a match is on
+constexpr u64 OfflineVersusPicks = 0xf3eb02; // Offline Versus: kaiju picked so far
+constexpr u64 OfflineVersusMatch = 0xf3eb98; // Offline Versus: a match is on
 
 constexpr u64 FighterNames = 0xe13e5c; // as the gauges show them
 constexpr u64 FighterNameBytes = 0x24;
@@ -115,6 +114,24 @@ constexpr u32 LastStockRow = 2;
 constexpr u32 SplitRow = 4;
 constexpr u32 JoinedFrames = 30;
 
+// The versions of Offline Versus this works with.
+struct OfflineVersusVersion {
+    const char* name;
+    std::array<u8, 5> code; // at OfflineVersusAt, where the game calls 0x57d1e0
+    u64 add_text;           // the game's own "add a line of text", past Offline Versus' hook
+    u64 name_fighters;      // gives the fighters their names: "Player", "CPU 1" and so on
+    bool has_rules;         // has OfflineVersusRules
+};
+
+constexpr u64 OfflineVersusAt = 0x4a7985;
+constexpr std::array<OfflineVersusVersion, 2> OfflineVersusVersions{{
+    {"0.3", {0xe8, 0x87, 0xeb, 0x10, 0x00}, 0x6e508f, 0x71b8d3, true},
+    {"0.2", {0xe8, 0x4a, 0xd5, 0x25, 0x00}, 0x6e5077, 0x71b88e, false},
+}};
+// How the two begin.
+constexpr std::array<u8, 6> AddTextCode{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
+constexpr std::array<u8, 2> NameFightersCode{0xc7, 0x05};
+
 enum class Session {
     None,
     Joining,
@@ -124,6 +141,7 @@ enum class Session {
 
 u8* g_image = nullptr; // what is at LinkBase
 Layout g_layout = Layout::Off;
+const OfflineVersusVersion* g_versus = nullptr;
 float g_screen = 16.0f / 9.0f; // the shape of the whole picture
 
 // Written on the game's main thread, read there and by the stubs.
@@ -425,6 +443,9 @@ PS4_SYSV_ABI bool OnSplitRow() {
         // What the lists of modes and difficulties would set: everyone for themselves, normal.
         At<u8>(OfflineVersusMode) = 0;
         At<u8>(OfflineVersusList) = 0;
+        if (g_versus->has_rules) {
+            At<u8>(OfflineVersusRules) = 0;
+        }
         if (const u64 settings = At<u64>(OfflineVersusSettings)) {
             Field<u8>(settings, 3) = 0;
         }
@@ -617,8 +638,8 @@ PS4_SYSV_ABI u64 OnAddText(u64 menu, u32 id, u64 group, const char* text, const 
             LOG_WARNING(Core, "Godzilla split screen: the menu already has a text {}", SplitRow);
         }
         alignas(16) const float ours[4]{position[0], 252.0f, position[2], position[3]};
-        Guest<AddTextFunction>(AddText)(menu, SplitRow, group, "Split Screen", ours, r9, a, b, c, d,
-                                        e, f, g, h, i, j, k);
+        Guest<AddTextFunction>(g_versus->add_text)(menu, SplitRow, group, "Split Screen", ours, r9,
+                                                   a, b, c, d, e, f, g, h, i, j, k);
     }
     return result;
 }
@@ -740,7 +761,7 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x54381f, 10, true, {0xc7, 0x83, 0x98, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00}, 10},
     {0x545175, 5, true,  {0xe8, 0xe6, 0x64, 0xf1, 0xff}, 5},
     {0x54523d, 5, true,  {0xe8, 0x1e, 0x7b, 0xee, 0xff}, 5},
-    {0x56c5ea, 5, true,  {0xe8, 0x9f, 0xf2, 0x1a, 0x00}, 5}, // Offline Versus'
+    {0x56c5ea, 5, true,  {0xe8}, 1}, // Offline Versus' call of its name_fighters
     {0x5b51ac, 5, true,  {0xe8, 0x7f, 0xb2, 0x04, 0x00}, 5},
     {0x5b51f0, 5, true,  {0xe8, 0x3b, 0xb2, 0x04, 0x00}, 5},
     {0x5b523a, 5, true,  {0xe8, 0xf1, 0xb1, 0x04, 0x00}, 5},
@@ -749,10 +770,6 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x5b3c9c, 5, true,  {0xe8, 0xff, 0xd5, 0xff, 0xff}, 5},
 }};
 // clang-format on
-
-// Offline Versus 0.2 calls its own code here where the game calls 0x57d1e0.
-constexpr u64 OfflineVersusAt = 0x4a7985;
-constexpr std::array<u8, 5> OfflineVersusCode{0xe8, 0x4a, 0xd5, 0x25, 0x00};
 
 void HostThenJump(Stub& stub, const void* function, u64 next) {
     stub.Put({0x57}).Call(function).Put({0x5f}).Jump(next); // push rdi; ...; pop rdi
@@ -850,7 +867,7 @@ void Emit(SiteId id, Stub& stub) {
         stub.Put({0x55, 0x48, 0x89, 0xe5, 0x57, 0x56, 0x52, 0x51}); // push rbp, ..., rcx
         stub.Put({0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53}); // push r8 ... r11
         stub.Put({0x48, 0x83, 0xe4, 0xf0, 0xe8});                   // and rsp, -16; call
-        stub.Rel32(g_image + (NameFighters - LinkBase));
+        stub.Rel32(g_image + (g_versus->name_fighters - LinkBase));
         stub.Call(reinterpret_cast<const void*>(&OnNamed));
         stub.Put({0x48, 0x8d, 0x65, 0xc0});                         // lea rsp, [rbp - 64]
         stub.Put({0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58}); // pop r11 ... r8
@@ -915,10 +932,25 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         *message = "split screen: switched off (GZ_SPLIT)";
         return false;
     }
-    const u64 offline = OfflineVersusAt - LinkBase;
-    if (offline + OfflineVersusCode.size() > size ||
-        std::memcmp(code + offline, OfflineVersusCode.data(), OfflineVersusCode.size()) != 0) {
-        *message = "split screen: needs the Offline Versus 0.2 patch, which is not on";
+    const auto is_at = [&](u64 address, const auto& bytes) {
+        const u64 at = address - LinkBase;
+        return at + bytes.size() <= size && std::memcmp(code + at, bytes.data(), bytes.size()) == 0;
+    };
+    const auto versus = std::ranges::find_if(OfflineVersusVersions, [&](const auto& version) {
+        return is_at(OfflineVersusAt, version.code);
+    });
+    if (versus == OfflineVersusVersions.end()) {
+        *message = "split screen: needs the Offline Versus patch, 0.2 or 0.3, which is not on";
+        return false;
+    }
+    // The call that names the fighters has to go where this version has that function.
+    const s32 to_names = s32(versus->name_fighters - (Sites[NamesSet].address + 5));
+    std::array<u8, 5> names_call{0xe8};
+    std::memcpy(names_call.data() + 1, &to_names, 4);
+    if (!is_at(versus->add_text, AddTextCode) || !is_at(versus->name_fighters, NameFightersCode) ||
+        !is_at(Sites[NamesSet].address, names_call)) {
+        *message = fmt::format(
+            "split screen: this Offline Versus {} is not the one known; not used", versus->name);
         return false;
     }
     for (const auto& site : Sites) {
@@ -937,6 +969,7 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         return false;
     }
     g_image = code;
+    g_versus = &*versus;
     if (const float screen = Aspect::ScreenAspect(); screen > 0.0f) {
         g_screen = screen;
     }
@@ -963,7 +996,8 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     code[Sites[RowCount].address - LinkBase + 2] = SplitRow + 1;
     code[Sites[RowHelp].address - LinkBase + 3] = 0x72; // jne -> jb
     g_layout = layout;
-    *message = "split screen: ready (VS MODE - Split Screen)";
+    *message = fmt::format("split screen: ready with Offline Versus {} (VS MODE - Split Screen)",
+                           versus->name);
     return true;
 }
 
