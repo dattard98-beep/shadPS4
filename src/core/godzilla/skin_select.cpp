@@ -13,17 +13,18 @@
 namespace Core::Godzilla::SkinSelect {
 
 namespace {
-constexpr u8 TableSize = 0x18;
 std::atomic<const volatile u8*> g_table{nullptr};
+std::atomic<u8> g_table_size{0};
 } // namespace
 
-void SetTable(const volatile u8* table) {
+void SetTable(const volatile u8* table, u8 size) {
+    g_table_size = size;
     g_table = table;
 }
 
 char Letter(u8 monster) {
     const volatile u8* table = g_table;
-    if (!table || monster >= TableSize) {
+    if (!table || monster >= g_table_size) {
         return 'a';
     }
     const u8 skin = table[monster];
