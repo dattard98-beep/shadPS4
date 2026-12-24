@@ -242,6 +242,9 @@ public:
         constexpr ImVec4 dim{0.70f, 0.70f, 0.72f, 1.0f};
         constexpr ImVec4 orange{1.00f, 0.55f, 0.25f, 1.0f};
         const ImVec2 screen = GetIO().DisplaySize;
+        if (screen.x <= 0.0f || screen.y <= 0.0f) {
+            return; // the window is minimized; text of size 0 stops the emulator
+        }
         SetNextWindowPos({screen.x * 0.5f, screen.y * 0.03f}, ImGuiCond_Always, {0.5f, 0.0f});
         SetNextWindowBgAlpha(0.85f);
         if (Begin("##weather_pause", nullptr, flags)) {
