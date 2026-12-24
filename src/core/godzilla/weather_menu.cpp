@@ -29,7 +29,7 @@ namespace {
 constexpr u64 LinkBase = 0x400000;
 constexpr u64 GetTask = 0x57cf90;
 constexpr u64 FindText = 0x43f250;
-constexpr u64 OnlineState = 0xac3350; // non-zero in an online battle (weather.cpp Online)
+constexpr u64 FrameCounter = 0xe183e0 + 0x37c;
 constexpr u64 PlayerNumbers = 0xb9aa10 + 0x2793c0; // in the records of the players, online
 constexpr u64 PlayerRecordBytes = 0x28;
 constexpr u32 PlayerCount = 4;
@@ -208,6 +208,20 @@ PS4_SYSV_ABI void OnBattleMenuInput(u64 menu) {
     g_panel_time = std::chrono::steady_clock::now();
 }
 
+// Each menu draws the letters of all its text once into a texture of its own, and when that is full
+// the game clears it and starts again, garbling what was drawn before. The kaiju lists have a row
+// at the same place as the VS MODE menu, but a small texture: only the VS MODE menu's is this high.
+bool RoomForRows(u64 lines) {
+    const u64 fonts = Field<u64>(lines, 0x3d0);
+    for (u64 at = fonts ? Field<u64>(fonts, 0) : 0; at && at != fonts; at = Field<u64>(at, 0)) {
+        const u64 font = Field<u64>(at, 0x10);
+        if (Field<u16>(font, 0) == 0) {
+            return Field<u16>(Field<u64>(font, 8), 2) >= 2048;
+        }
+    }
+    return false;
+}
+
 using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
                                              u64, u64, u64, u64, u64, u64, u64, u64, u64, u64);
 
@@ -220,7 +234,7 @@ PS4_SYSV_ABI u64 OnAddText(u64 lines, u32 id, u64 group, const char* text, const
     // The VS MODE menu's last stock row. Two more may follow it, of Offline Versus and split
     // screen, 30 apart.
     if (id == LastStockRow && u32(group) == 0 && text && position && position[0] == -1365.0f &&
-        position[1] == 312.0f && !Text(lines, FirstLine)) {
+        position[1] == 312.0f && RoomForRows(lines) && !Text(lines, FirstLine)) {
         alignas(16) const float ours[4]{position[0], 207.0f, position[2], position[3]};
         for (u32 n = 0; n < Entries.size(); ++n) {
             add(lines, FirstLine + n, group, Entries[n].text, ours, r9, a, b, c, d, e, f, g, h, i,
@@ -233,16 +247,9 @@ PS4_SYSV_ABI u64 OnAddText(u64 lines, u32 id, u64 group, const char* text, const
     return result;
 }
 
-// In place of `mov eax, [rax + 0x37c]`. The stub hands us the value it read with the game's own
-// rax: the player name and the highlighted VS row each carry their own per-element counter, so the
-// old single global read garbled exactly those while the static list stayed clean. Online we fold
-// the weather choice into the high byte so it rides along in the number every player sends;
-// offline, and for every element, we return the value untouched so the names and the player name
-// stay clean.
-PS4_SYSV_ABI u32 PlayerNumberPick(u32 number) {
-    if (At<s32>(OnlineState) == 0) {
-        return number;
-    }
+// In place of reading the frame counter for this player's record.
+PS4_SYSV_ABI u32 OnPlayerNumber() {
+    const u32 number = At<u32>(FrameCounter);
     const auto kind = Pick();
     return kind ? WithKind(number, *kind) : number;
 }
@@ -398,10 +405,8 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     PutAddress(p, &OnAddText);
     Put(p, {0xff, 0xe0}); // the caller's stack arguments stay where they are
     p = number_stub;
-    Put(p,
-        {0x8b, 0xb8, 0x7c, 0x03, 0x00, 0x00}); // mov edi, [rax + 0x37c]: the true per-element value
-    PutAddress(p, &PlayerNumberPick);
-    Put(p, {0xff, 0xe0}); // jmp rax
+    PutAddress(p, &OnPlayerNumber);
+    Put(p, {0xff, 0xe0});
     // The begin of the game's own function, for when no other patch is there.
     p = text_stock;
     std::memcpy(p, StockText.data(), StockText.size());
