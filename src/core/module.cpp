@@ -19,6 +19,7 @@
 #include "core/godzilla/exact_math.h"
 #include "core/godzilla/label_wait.h"
 #include "core/godzilla/mirror_patch.h"
+#include "core/godzilla/settings_rows.h"
 #include "core/godzilla/skin_select.h"
 #include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
@@ -204,6 +205,14 @@ void Module::ApplyGodzillaMirrorPatch() {
         LOG_INFO(Core_Linker, "Godzilla: {}", message);
         if (serial == "CUSA02046") {
             Core::Godzilla::Weather::Apply(
+                code, phdr.p_filesz,
+                [this](u64 size) {
+                    return AllocateTrampolineMemory(reinterpret_cast<void*>(base_virtual_addr),
+                                                    size);
+                },
+                &message);
+            LOG_INFO(Core_Linker, "Godzilla: {}", message);
+            Core::Godzilla::SettingsRows::Apply(
                 code, phdr.p_filesz,
                 [this](u64 size) {
                     return AllocateTrampolineMemory(reinterpret_cast<void*>(base_virtual_addr),

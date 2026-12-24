@@ -917,6 +917,8 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/minustwo/vk_ffx_dispatch.cpp
               src/core/godzilla/mirror_patch.cpp
               src/core/godzilla/mirror_patch.h
+              src/core/godzilla/settings_rows.cpp
+              src/core/godzilla/settings_rows.h
               src/core/godzilla/skin_select.cpp
               src/core/godzilla/skin_select.h
               src/core/godzilla/split_screen.cpp

@@ -38,9 +38,9 @@
 #include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/godzilla/mod_fighters.h"
+#include "core/godzilla/settings_rows.h"
 #include "core/godzilla/weather.h"
 #include "core/libraries/kernel/file_system.h"
-#include "core/godzilla/skin_select.h"
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/libs.h"
@@ -268,27 +268,14 @@ s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
     file->m_guest_name = path;
     file->m_host_name = mnt->GetHostPath(file->m_guest_name, &read_only);
     // Godzilla online: the opponent's monster may come from a temporary patched copy.
-    bool supported_music = false;
     std::optional<std::filesystem::path> mod_redirect;
     if (read && !create) {
         mod_redirect = Libraries::Np::GodzillaMods::Redirect(file->m_guest_name);
-        if (!mod_redirect && Core::Godzilla::SkinSelect::Enabled() && !write && !rdwr &&
-            !truncate && path.starts_with("/app0/")) {
-            const bool menu = path == "/app0/game_en.pac" || path == "/app0/mn_option.pac";
-            const bool character = path.size() == 18 && path.starts_with("/app0/ch") &&
-                path.ends_with("_00.pac") && path[8] >= '0' && path[8] <= '9' &&
-                path[9] >= '0' && path[9] <= '9' && path[10] >= 'a' && path[10] <= 'z';
-            if (menu || character) {
-                auto dir = mnt->GetHostPath("/app0", nullptr, Core::FileSys::MntPoints::HostPathType::Mod);
-                auto local = dir / "GZAudio" / path.substr(6);
-                std::error_code ec;
-                if (!dir.empty() && std::filesystem::is_regular_file(local, ec)) {
-                    supported_music = character;
-                    if (menu || Core::Godzilla::SkinSelect::Streaming()) {
-                        mod_redirect = local;
-                        LOG_INFO(Kernel_Fs, "GZAudio loading {}", path);
-                    }
-                }
+        if (!write && !rdwr && !truncate) {
+            if (auto copy = Core::Godzilla::SettingsRows::OnOpen(
+                    path, mod_redirect.value_or(file->m_host_name), mod_redirect.has_value())) {
+                LOG_INFO(Kernel_Fs, "Godzilla settings: {} is {}", path, copy->string());
+                mod_redirect = std::move(copy);
             }
         }
         if (mod_redirect) {
@@ -430,7 +417,6 @@ s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
     }
 
     file->is_opened = true;
-    if (read) Core::Godzilla::SkinSelect::CharacterOpened(path, supported_music);
     return handle;
 }
 
