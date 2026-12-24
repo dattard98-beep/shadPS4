@@ -171,8 +171,13 @@ void Module::ApplyGodzillaMirrorPatch() {
             std::memcmp(code + SkinHookAt, SkinHook.data(), SkinHook.size()) == 0) {
             Core::Godzilla::SkinSelect::SetTable(
                 reinterpret_cast<const volatile u8*>(base_virtual_addr + SkinTableAt));
-            LOG_INFO(Core_Linker,
-                     "Godzilla: Kaiju Skin Select found; picked skins are shared online");
+            constexpr u64 options_at = 0xb3e200;
+            auto* options = reinterpret_cast<u8*>(base_virtual_addr + options_at);
+            if (serial == "CUSA02046" && options_at + 112 <= aligned_base_size &&
+                std::memcmp(options + 4, "GZVOL1", 6) == 0) {
+                Core::Godzilla::SkinSelect::RegisterOptions(options);
+            }
+            LOG_INFO(Core_Linker, "Godzilla: Kaiju Skin Select found; picked skins are shared online");
         }
         if (applied) {
             LOG_INFO(Core_Linker, "Godzilla: {}", message);
