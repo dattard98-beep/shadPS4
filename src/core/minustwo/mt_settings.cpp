@@ -107,7 +107,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.match_refresh = i != 0;
     } else if (key == "fps_limit") {
         v.fps_limit = MtGraphics::ParseFpsLimit(i);
-    } else if (key == "async_shaders") {
+        // "async_shaders" of older versions was on by default and written for everyone: not read.
+    } else if (key == "skip_unbuilt_pipelines") {
         v.async_shaders = i != 0;
     } else if (key == "fsr1") {
         // FSR 1 left the launcher and the in-game menu: a value saved by an older version has no
@@ -206,7 +207,7 @@ void Load() {
         {"MT_REACTIVE", "reactive"},              {"MT_REACTIVE_SCALE", "reactive_scale"},
         {"MT_REACTIVE_THRESHOLD", "reactive_threshold"}, {"MT_REACTIVE_MAX", "reactive_max"},
         {"MT_UPSCALE_PRESET", "preset"},            {"MT_OBJECT_MOTION", "object_motion"},
-        {"MT_ASYNC_SHADERS", "async_shaders"},      {"MT_DEFERRED_READBACK", "deferred_readback"},
+        {"MT_ASYNC_SHADERS", "skip_unbuilt_pipelines"}, {"MT_DEFERRED_READBACK", "deferred_readback"},
         {"MT_STALE_READBACK", "stale_readback"},     {"MT_FSR1", "fsr1"},
         {"MT_RCAS", "rcas"},                        {"MT_FRAMES_AHEAD", "frames_queued"},
         {"MT_ANISOTROPY", "anisotropy"},            {"MT_VIBRATION", "vibration"},
@@ -358,7 +359,7 @@ void Save() {
                  v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load());
     const std::vector<std::string> resolution_names = MtGraphics::ResolutionNames();
     std::fprintf(file,
-                 "display_mode=%s\nvsync=%d\nfps_limit=%d\nasync_shaders=%d\n"
+                 "display_mode=%s\nvsync=%d\nfps_limit=%d\nskip_unbuilt_pipelines=%d\n"
                  "fsr1=%d\nrcas=%d\nrcas_strength=%d\nframes_queued=%d\n"
                  "render_resolution=%s\nengine_fps=%d\ndeferred_readback=%d\nstale_readback=%d\n"
                  "restart_unconfirmed=%d\n",

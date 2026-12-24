@@ -57,7 +57,10 @@ struct Values {
     bool startup_hdr = false;
     std::vector<int> monitors; ///< SDL indices, populated before the guest starts
     std::atomic<int> fps_limit{0};
-    std::atomic<bool> async_shaders{true};
+    /// On: what needs a pipeline that is not built yet is left out of the frame. Off: it is waited
+    /// for. In GODZILLA things vanished for a frame when the camera turned to something new (found
+    /// by High), so it is off unless asked for.
+    std::atomic<bool> async_shaders{false};
     std::atomic<bool> fsr1{false};
     std::atomic<bool> rcas{true};
     std::atomic<int> rcas_strength{75};
