@@ -114,6 +114,15 @@ std::mutex g_view_mutex;
 Views g_views;
 std::array<std::chrono::steady_clock::time_point, 2> g_view_times;
 
+// The battle stays loaded, without steps, through cutscenes and the screens at its end.
+struct Falling {
+    u32 steps = 0;      // when it was last looked at
+    float still = 0.0f; // seconds without a step
+    float extra = 0.0f; // seconds rain and snow fell without steps
+    float shown = 1.0f; // 0: they are hidden
+};
+Falling g_falling;
+
 template <typename T>
 T& At(u64 address) {
     return *reinterpret_cast<T*>(g_image + (address - LinkBase));
@@ -368,18 +377,42 @@ std::array<float, LookValues> Change(const std::array<float, LookValues>& from, 
     return to;
 }
 
-void Publish(float strength, float light, float mist) {
+// Rain and snow fall while the battle runs, and in a cutscene that moves the stage's camera. In the
+// pause menu they stand still with everything else. Anything else is not a picture of the stage.
+void UpdateFalling(const View& last, u64 camera, float seconds) {
+    Falling& f = g_falling;
+    if (f.steps != g_steps) {
+        f.steps = g_steps;
+        f.still = 0.0f;
+    } else {
+        f.still += seconds;
+    }
+    constexpr float Hitch = 0.25f; // a slow frame is no cutscene
+    bool visible = f.still < Hitch || WeatherMenu::GetPanel().visible;
+    if (!visible && camera &&
+        (std::memcmp(last.eye.data(), &Field<float>(camera, CameraEye), sizeof(last.eye)) != 0 ||
+         std::memcmp(last.view.data(), &Field<float>(camera, CameraView), sizeof(last.view)) !=
+             0)) {
+        f.extra += seconds;
+        visible = true;
+    }
+    const float most = seconds * 5.0f;
+    f.shown = std::clamp(f.shown + (visible ? most : -most), 0.0f, 1.0f);
+}
+
+void Publish(float strength, float light, float mist, float seconds) {
     std::scoped_lock lock{g_view_mutex};
     const s32 half = SplitScreen::DrawnView();
     const u32 index = half == 1 ? 1 : 0;
     g_views.split = half >= 0;
     View& view = g_views.view[index];
+    const u64 camera = At<u64>(ActiveCamera);
+    UpdateFalling(view, camera, seconds);
     view.kind = g_kind;
-    view.strength = strength;
-    view.seconds = float(g_steps) / StepsPerSecond;
+    view.strength = strength * g_falling.shown;
+    view.seconds = float(g_steps) / StepsPerSecond + g_falling.extra;
     view.light = light;
     view.mist = mist;
-    const u64 camera = At<u64>(ActiveCamera);
     if (!camera) {
         view.strength = 0.0f;
         return;
@@ -461,6 +494,7 @@ PS4_SYSV_ABI void OnBattleStart() {
     g_mist = false;
     LookForMods();
     g_fade = 1.0f;
+    g_falling = {};
     g_stage = 0;
     g_sky_changed = false;
     const GroundCover ground = GroundTarget();
@@ -611,7 +645,8 @@ PS4_SYSV_ABI void OnLook() {
     At<u8>(LookChanged) |= AllChanged;
     g_changed = true;
     const float before = g_source[Brightness];
-    Publish(strength * g_fade, before > 0.0f ? g_written[Brightness] / before : 1.0f, mist);
+    Publish(strength * g_fade, before > 0.0f ? g_written[Brightness] / before : 1.0f, mist,
+            seconds);
 }
 
 // In place of the game's function that gives a material all of the look. The game itself gives
