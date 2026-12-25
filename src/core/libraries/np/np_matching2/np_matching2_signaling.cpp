@@ -187,6 +187,9 @@ bool OpenHostMatchingActive() {
 }
 
 bool IsLocalP2PReachable() {
+    if (EmulatorSettings.IsLocalVersus()) {
+        return true; // everyone at home reaches everyone
+    }
     const bool hidden = EmulatorSettings.IsHideIp(); // others only reach us through the relay
     const bool forwarded = !hidden && EmulatorSettings.IsP2PPortForwarded();
     const bool upnp = !hidden && Net::UPnPClient::Instance().IsPortMapped();

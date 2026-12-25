@@ -4,6 +4,7 @@
 #pragma once
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -94,6 +95,9 @@ struct OrbisNpWebApiRequest {
     s32 http_connection_id = 0;
     s32 http_request_id = 0;
     s32 http_template_id = 0;
+    // Local Versus: the answer is made here, there is no server to ask.
+    std::optional<std::string> local_answer;
+    size_t local_read = 0;
 };
 
 struct OrbisNpWebApiHandle {

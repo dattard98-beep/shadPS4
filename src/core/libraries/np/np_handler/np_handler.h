@@ -31,6 +31,8 @@
 #include "core/libraries/system/userservice.h"
 #include "shadnet/client.h"
 
+struct User;
+
 namespace Libraries::Np {
 
 namespace NpMatching2 {
@@ -85,6 +87,11 @@ public:
     // Connect/disconnect a single user in response to a user service login/logout event.
     void OnUserLoggedIn(s32 user_id);
     void OnUserLoggedOut(s32 user_id);
+    // Godzilla's Local Versus was turned on or off, or another machine at home is the server now:
+    // leaves the old server and signs in to the new one. Blocks.
+    void SwitchServer();
+    // A Matching2 context exists: the game is in its online mode.
+    bool IsMatching2InUse();
 
     // True if this specific user is authenticated to the shadNet server.
     bool IsPsnSignedIn(s32 user_id) const;
@@ -388,6 +395,8 @@ private:
     NpHandler();
     ~NpHandler();
 
+    /// Local Versus: signs the first user in to the server on the home network.
+    bool ConnectToHomeServer(const ::User& user);
     /// Connect one user.  Blocks until connected+authenticated or failed.
     bool ConnectUser(s32 user_id, const std::string& host, u16 port, const std::string& npid,
                      const std::string& password, const std::string& token);

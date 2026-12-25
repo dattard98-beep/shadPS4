@@ -349,7 +349,9 @@ u32 NetUtilInternal::GetNatType() const {
 bool NetUtilInternal::RetrieveIp() {
     std::scoped_lock lock{m_mutex};
 
-    auto sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    // A datagram socket: connecting it only picks the way out and sends nothing, so this neither
+    // waits nor fails when the home network has no internet.
+    auto sockfd = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd == -1) {
         return false;
     }

@@ -598,6 +598,9 @@ private:
     // Runtime-only override: when true, IsShadNetEnabled() reports false for the
     // rest of this run regardless of the persisted setting
     std::atomic<bool> m_shadnet_session_disabled{false};
+    // Runtime-only: Godzilla's Local Versus is chosen (core/godzilla/local_versus.h). A server on
+    // the home network takes ShadNet's place, and nothing of the internet play is used.
+    std::atomic<bool> m_local_versus{false};
 
     static std::shared_ptr<EmulatorSettingsImpl> s_instance;
     static std::mutex s_mutex;
@@ -697,9 +700,15 @@ public:
     SETTING_FORWARD_BOOL(m_general, DevKit, dev_kit_mode)
     SETTING_FORWARD(m_general, ExtraDmemInMBytes, extra_dmem_in_mbytes)
     SETTING_FORWARD(m_general, ExtraFmemInMBytes, extra_fmem_in_mbytes)
+    void SetLocalVersus(bool v) {
+        m_local_versus.store(v, std::memory_order_relaxed);
+    }
+    bool IsLocalVersus() const {
+        return m_local_versus.load(std::memory_order_relaxed);
+    }
     bool IsShadNetEnabled() const {
-        return m_network.shad_net_enabled.get(m_configMode) &&
-               !m_shadnet_session_disabled.load(std::memory_order_relaxed);
+        return IsLocalVersus() || (m_network.shad_net_enabled.get(m_configMode) &&
+                                   !m_shadnet_session_disabled.load(std::memory_order_relaxed));
     }
     void SetShadNetEnabled(bool v, bool specific = false) {
         m_network.shad_net_enabled.set(v, specific);
