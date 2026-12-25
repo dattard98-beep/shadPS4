@@ -916,6 +916,8 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/minustwo/mt_write_log.cpp
               src/core/minustwo/mt_write_log.h
               src/core/minustwo/vk_ffx_dispatch.cpp
+              src/core/godzilla/local_versus.cpp
+              src/core/godzilla/local_versus.h
               src/core/godzilla/mirror_patch.cpp
               src/core/godzilla/mirror_patch.h
               src/core/godzilla/settings_rows.cpp
