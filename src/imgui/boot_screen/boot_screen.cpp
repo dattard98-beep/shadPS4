@@ -261,6 +261,59 @@ void DrawManual(Choice& c, const std::vector<std::pair<u32, u32>>& sizes) {
     ImGui::EndTable();
 }
 
+// Returns true if something was changed.
+bool DrawOnline(Online& online, bool ask, float scale) {
+    bool changed = false;
+    ImGui::Spacing();
+    ImGui::SeparatorText("Online");
+    if (ask) {
+        ImGui::TextWrapped("How should online matches connect? You are only asked once and can "
+                           "change it here any time.");
+    }
+    if (ImGui::RadioButton("Faster: connect directly", online.connection == Connection::Direct)) {
+        online.connection = Connection::Direct;
+        changed = true;
+    }
+    ImGui::Indent(30.0f * scale);
+    Help("Lowest delay. Your opponent's PC can see your IP address, as in most online games. The "
+         "relay is only used when a direct connection does not work.");
+    ImGui::Unindent(30.0f * scale);
+    if (ImGui::RadioButton("Hide my IP: play through the relay",
+                           online.connection == Connection::HideIp)) {
+        online.connection = Connection::HideIp;
+        changed = true;
+    }
+    ImGui::Indent(30.0f * scale);
+    Help("Your PC never sends anything straight to opponents. This can add delay, and matches "
+         "need the relay to be running. Matchmaking still knows your address, so somebody very "
+         "determined could find it there.");
+    if (online.connection == Connection::HideIp && EmulatorSettings.GetRelayServer().empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f),
+                           "No relay is set, so online matches will not connect.");
+    }
+    ImGui::Unindent(30.0f * scale);
+
+    ImGui::BeginDisabled(online.connection == Connection::HideIp);
+    bool open_port = online.connection != Connection::HideIp &&
+                     online.open_port.value_or(EmulatorSettings.IsUPnPEnabled());
+    if (ImGui::Checkbox("Let the game open its port on my router", &open_port)) {
+        online.open_port = open_port;
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::Indent(30.0f * scale);
+    Help("Makes direct connections work more often. The port closes again after you quit.");
+    ImGui::Unindent(30.0f * scale);
+
+    bool share_mods = online.share_mods.value_or(EmulatorSettings.IsModSync());
+    if (ImGui::Checkbox("Share modded monsters with opponents", &share_mods)) {
+        online.share_mods = share_mods;
+        changed = true;
+    }
+    ImGui::Spacing();
+    return changed;
+}
+
 bool IsInput(const SDL_Event& e, float& mouse_travel) {
     switch (e.type) {
     case SDL_EVENT_KEY_DOWN:
@@ -280,7 +333,7 @@ bool IsInput(const SDL_Event& e, float& mouse_travel) {
 
 } // namespace
 
-bool Show(const std::string& game_title, const std::vector<u8>& icon_png) {
+bool Show(const std::string& game_title, const std::vector<u8>& icon_png, bool online) {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         LOG_ERROR(ImGui, "Boot screen: SDL init failed: {}", SDL_GetError());
         ApplySaved(LoadConfig());
@@ -331,7 +384,9 @@ bool Show(const std::string& game_title, const std::vector<u8>& icon_png) {
 
     bool play = false;
     bool quit = false;
-    bool counting = cfg.countdown_seconds > 0;
+    // The question waits for the player; the screen does not start the game over it.
+    const bool ask = online && AskConnection(cfg.online);
+    bool counting = cfg.countdown_seconds > 0 && !ask;
     float mouse_travel = 0.0f;
     const auto start = std::chrono::steady_clock::now();
 
@@ -387,6 +442,10 @@ bool Show(const std::string& game_title, const std::vector<u8>& icon_png) {
 
         const float footer = ImGui::GetFrameHeightWithSpacing() * 2.6f;
         ImGui::BeginChild("choices", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
+        if (ask) {
+            DrawOnline(cfg.online, true, scale);
+            ImGui::SeparatorText("Graphics");
+        }
         if (ImGui::RadioButton("Auto (recommended)", cfg.auto_mode)) {
             cfg.auto_mode = true;
             counting = false;
@@ -408,6 +467,9 @@ bool Show(const std::string& game_title, const std::vector<u8>& icon_png) {
             ImGui::Indent(30.0f * scale);
             DrawManual(manual, sizes);
             ImGui::Unindent(30.0f * scale);
+        }
+        if (online && !ask && DrawOnline(cfg.online, false, scale)) {
+            counting = false;
         }
         ImGui::EndChild();
 

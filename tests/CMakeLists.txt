@@ -375,6 +375,7 @@ add_executable(shadps4_net_test
     network/test_net_host.cpp
     network/test_net_p2p_codec.cpp
     network/test_net_p2p_guest.cpp
+    network/test_net_p2p_relay.cpp
     network/test_net_p2p_tcp.cpp
 )
 

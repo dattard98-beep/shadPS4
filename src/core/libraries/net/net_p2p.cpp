@@ -341,7 +341,7 @@ P2P::Endpoint EndpointFromNet(u32 addr, u16 port) {
 
 } // namespace
 
-void P2PRelayUpdate(const std::string& server) {
+void P2PRelayUpdate(const std::string& server, bool hide_ip) {
     static std::once_flag sink_once;
     std::call_once(sink_once, [] {
         P2P::Relay::SetLogSink([](P2P::Relay::LogLevel level, const std::string& text) {
@@ -358,6 +358,7 @@ void P2PRelayUpdate(const std::string& server) {
             }
         });
     });
+    P2P::Relay::SetHideIp(hide_ip);
     P2P::Relay::SetServer(server);
     const auto packets = P2P::Relay::DueControlPackets();
     if (packets.empty()) {
@@ -390,6 +391,14 @@ void P2PRelayActivate(u64 session, std::string_view reason) {
 
 bool P2PRelayIsActive(u64 session) {
     return P2P::Relay::IsActive(session);
+}
+
+bool P2PRelayInUse(u64 session) {
+    return P2P::Relay::InUse(session);
+}
+
+void P2PRelayAddServer(u32 addr, u16 port) {
+    P2P::Relay::AddServer(EndpointFromNet(addr, port));
 }
 
 void P2PRelayForget(u64 session) {

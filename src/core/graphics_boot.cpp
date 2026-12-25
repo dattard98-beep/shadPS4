@@ -457,6 +457,23 @@ void Apply(const Choice& c) {
     LOG_INFO(Loader, "Graphics: {}", Describe(c));
 }
 
+void ApplyOnline(const Online& online) {
+    if (online.connection != Connection::Unset) {
+        EmulatorSettings.SetHideIp(online.connection == Connection::HideIp, true);
+    }
+    if (online.open_port) {
+        EmulatorSettings.SetUPnPEnabled(*online.open_port, true);
+    }
+    if (online.share_mods) {
+        EmulatorSettings.SetModSync(*online.share_mods, true);
+    }
+}
+
+bool AskConnection(const Online& online) {
+    return online.connection == Connection::Unset && EmulatorSettings.IsConnectedToNetwork() &&
+           EmulatorSettings.IsShadNetEnabled();
+}
+
 std::filesystem::path ConfigPath() {
     return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "graphics_boot.json";
 }
@@ -480,6 +497,18 @@ BootConfig LoadConfig() {
         FromJson(j["custom"], cfg.custom);
         cfg.have_custom = true;
     }
+    if (const auto it = j.find("online"); it != j.end() && it->is_object()) {
+        const auto connection = it->value("connection", std::string{});
+        cfg.online.connection = connection == "direct"    ? Connection::Direct
+                                : connection == "hide_ip" ? Connection::HideIp
+                                                          : Connection::Unset;
+        if (it->contains("open_port")) {
+            cfg.online.open_port = it->value("open_port", true);
+        }
+        if (it->contains("share_mods")) {
+            cfg.online.share_mods = it->value("share_mods", true);
+        }
+    }
     return cfg;
 }
 
@@ -489,6 +518,16 @@ void SaveConfig(const BootConfig& cfg) {
                         {"auto_mode", cfg.auto_mode}};
     if (cfg.have_custom) {
         ToJson(j["custom"], cfg.custom);
+    }
+    auto& online = j["online"] = nlohmann::json::object();
+    if (cfg.online.connection != Connection::Unset) {
+        online["connection"] = cfg.online.connection == Connection::HideIp ? "hide_ip" : "direct";
+    }
+    if (cfg.online.open_port) {
+        online["open_port"] = *cfg.online.open_port;
+    }
+    if (cfg.online.share_mods) {
+        online["share_mods"] = *cfg.online.share_mods;
     }
     std::ofstream out(ConfigPath(), std::ios::trunc);
     out << j.dump(4);

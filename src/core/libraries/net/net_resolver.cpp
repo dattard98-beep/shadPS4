@@ -320,7 +320,7 @@ s32 ResolverStartAton(s32 id, const OrbisNetInAddr* addr, char* hostname, s32 le
             const s32 status = ReverseLookup(address, &name);
             const u32 ip = ntohl(address);
             LOG_INFO(Lib_Net, "reverse lookup of {}.{}.{}.{}: {}", ip >> 24, (ip >> 16) & 0xff,
-                     (ip >> 8) & 0xff, ip & 0xff, status == 0 ? name : ErrorCodeName(status));
+                     (ip >> 8) & 0xff, ip & 0xff, status == 0 ? "found" : ErrorCodeName(status));
             return std::pair{status, std::move(name)};
         },
         [hostname, len](const std::string& name) {

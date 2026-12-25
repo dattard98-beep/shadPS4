@@ -42,11 +42,14 @@ public:
     // External port the IGD mapped for us. Matches the internal port unless the router remapped it.
     u16 GetExternalPort() const;
 
-    void AddMapping(u16 port);
+    // Returns true if the mapping ends by itself and has to be renewed.
+    bool AddMapping(u16 port);
     void RemoveMapping(u16 port);
 
     // Forwards `port` once discovery has finished (waiting up to 10 s for it), on a background
-    // thread so the caller never waits for the router. Replaces an earlier request's mapping.
+    // thread so the caller never waits for the router. The mapping is renewed until UnmapPort, and
+    // the router drops it by itself if the emulator is gone without cleaning up. Replaces an
+    // earlier request's mapping.
     void MapPortAsync(u16 port);
     // Removes what MapPortAsync forwarded, if it is `port`.
     void UnmapPort(u16 port);
@@ -58,6 +61,7 @@ private:
     UPnPClient& operator=(const UPnPClient&) = delete;
 
     void DiscoverThread();
+    void StopMapThread();
 
     std::atomic<bool> m_started{false};
     std::atomic<bool> m_p2p_features_enabled{true};
@@ -78,6 +82,9 @@ private:
     std::thread m_thread;
     std::mutex m_map_mutex; // serializes MapPortAsync / UnmapPort
     std::thread m_map_thread;
+    std::mutex m_stop_mutex;
+    std::condition_variable m_stop_cv;
+    bool m_map_stop = false;
 };
 
 } // namespace Libraries::Net

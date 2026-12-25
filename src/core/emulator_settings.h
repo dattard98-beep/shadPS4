@@ -127,7 +127,7 @@ struct OverrideItem {
 };
 
 template <typename Struct, typename T>
-inline OverrideItem make_override(const char* key, Setting<T> Struct::* member) {
+inline OverrideItem make_override(const char* key, Setting<T> Struct::*member) {
     return OverrideItem{
         key,
         [member, key](void* base, const nlohmann::json& entry, std::vector<std::string>& changed) {
@@ -246,6 +246,9 @@ struct NetworkSettings {
     // "host:port" of a Godzilla relay server, used when two players can't connect directly.
     // Empty disables the relay. Defaults to the Godzilla community relay.
     Setting<std::string> relay_server{"skibidirizzlin.duckdns.org:3659"};
+    // Godzilla: play online only through the relay, so opponents never get packets from this PC.
+    // Set from the online choice on the screen before the game (core/graphics_boot.h).
+    Setting<bool> hide_ip{false};
     // Godzilla: share the picked monster's modded files with the opponent for each match.
     Setting<bool> mod_sync{true};
     Setting<bool> disable_https{false};
@@ -264,6 +267,7 @@ struct NetworkSettings {
             make_override<NetworkSettings>("p2p_port_forwarded",
                                            &NetworkSettings::p2p_port_forwarded),
             make_override<NetworkSettings>("relay_server", &NetworkSettings::relay_server),
+            make_override<NetworkSettings>("hide_ip", &NetworkSettings::hide_ip),
             make_override<NetworkSettings>("mod_sync", &NetworkSettings::mod_sync),
             make_override<NetworkSettings>("disable_https", &NetworkSettings::disable_https),
             make_override<NetworkSettings>("enable_device_discovery",
@@ -273,8 +277,8 @@ struct NetworkSettings {
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(NetworkSettings, connected_to_network, shad_net_enabled,
                                    shadnet_server, shadnet_webapi_server, enable_upnp, p2p_port,
-                                   p2p_port_forwarded, relay_server, mod_sync, disable_https,
-                                   enable_device_discovery)
+                                   p2p_port_forwarded, relay_server, hide_ip, mod_sync,
+                                   disable_https, enable_device_discovery)
 
 // -------------------------------
 // Log settings
@@ -739,6 +743,7 @@ public:
     SETTING_FORWARD(m_network, P2PPort, p2p_port)
     SETTING_FORWARD_BOOL(m_network, P2PPortForwarded, p2p_port_forwarded)
     SETTING_FORWARD(m_network, RelayServer, relay_server)
+    SETTING_FORWARD_BOOL(m_network, HideIp, hide_ip)
     SETTING_FORWARD_BOOL(m_network, ModSync, mod_sync)
     SETTING_FORWARD_BOOL(m_network, ForcedHttpsDisabled, disable_https)
     SETTING_FORWARD_BOOL(m_network, DeviceDiscoveryEnabled, enable_device_discovery)

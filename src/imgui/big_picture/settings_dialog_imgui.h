@@ -135,6 +135,7 @@ private:
     bool hdrAllowedSetting;
     bool fsrEnabledSetting;
     bool bootScreenSetting;
+    bool hideIpSetting;
     bool rcasEnabledSetting;
     float rcasAttenuationSetting;
 

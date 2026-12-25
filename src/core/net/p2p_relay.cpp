@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 
 #include "core/net/p2p_relay.h"
@@ -47,11 +50,34 @@ std::string Quoted(std::string_view name) {
 
 constexpr auto kBindInterval = std::chrono::seconds{2};
 constexpr auto kAckWarnAfter = std::chrono::seconds{6};
-constexpr auto kProbeInterval = std::chrono::milliseconds{250};
+
+// Direct path test: every probe carries a number, and a probe that is not answered in time counts
+// as lost. A path must lose next to nothing over a whole window before a match moves to it, and a
+// path that starts losing packets sends the match back to the relay, with a growing wait before
+// the next try so a poor connection does not switch back and forth.
+constexpr auto kProbeInterval = std::chrono::milliseconds{100};
 constexpr auto kSlowProbeInterval = std::chrono::seconds{1};
-constexpr auto kSlowProbeAfter = std::chrono::seconds{30};
+constexpr auto kFastProbeTime = std::chrono::seconds{30};
+constexpr auto kAnswerTimeout = std::chrono::seconds{1};
 constexpr auto kDirectLostAfter = std::chrono::milliseconds{1500};
-constexpr int kAnswersToGoDirect = 2;
+constexpr size_t kProbeWindow = 60;
+constexpr size_t kSlowWindow = 8; // slow probes that must all be answered to test fast again
+constexpr size_t kMaxLostToGoDirect = 1;
+constexpr size_t kMinLostToLeaveDirect = 6;
+constexpr auto kFirstRetry = std::chrono::seconds{30};
+constexpr auto kLongestRetry = std::chrono::seconds{600};
+
+struct Probe {
+    u8 number;
+    bool answered;
+    Clock::time_point sent;
+};
+
+struct Path {
+    Endpoint to;
+    std::deque<Probe> probes;
+    u8 last_number = 0;
+};
 
 struct Session {
     Endpoint peer;
@@ -65,12 +91,14 @@ struct Session {
     u64 relayed_out = 0;
     u64 relayed_in = 0;
 
-    std::optional<Endpoint> seen;   // the peer as the relay sees it
+    std::optional<Endpoint> seen;   // the peer's address with the port the relay sees it on
     std::optional<Endpoint> heard;  // a known address of the peer that its probes came from
-    std::optional<Endpoint> direct; // where answered probes came from
+    std::optional<Endpoint> direct; // the direct path in use
     bool direct_mode = false;       // was relayed, now direct again
-    int answers = 0;
-    Clock::time_point relayed_since{};
+    std::vector<Path> paths;        // direct paths under test, or the one in use
+    Clock::time_point fast_since{};
+    Clock::time_point retry_at{};
+    Clock::duration retry_wait = kFirstRetry;
     Clock::time_point last_probe{};
     Clock::time_point last_answer{};
 };
@@ -80,6 +108,8 @@ struct State {
     std::string server_text;
     std::optional<Endpoint> server;
     std::map<u64, Session> sessions;
+    bool hide_ip = false;
+    std::set<u32> servers; // addresses that are not players, network order
 };
 
 State& Instance() {
@@ -136,13 +166,108 @@ bool KnownAddress(const Session& s, const Endpoint& e) {
     return e == s.peer || (s.seen && e == *s.seen);
 }
 
+u32 Ipv4(const Endpoint& e) {
+    return e.Family() == AF_INET ? reinterpret_cast<const sockaddr_in*>(&e.addr)->sin_addr.s_addr
+                                 : 0;
+}
+
 void GoRelayed(Session& s, Clock::time_point now) {
+    const bool direct_failed = s.direct_mode;
     s.active = true;
     s.direct_mode = false;
     s.direct.reset();
-    s.answers = 0;
-    s.relayed_since = now;
+    s.paths.clear();
     s.last_bind = {};
+    if (direct_failed) {
+        s.retry_at = now + s.retry_wait;
+        s.retry_wait = std::min<Clock::duration>(s.retry_wait * 2, kLongestRetry);
+        s.fast_since = {}; // slow probes until the path looks good again
+    } else {
+        s.fast_since = now;
+    }
+}
+
+struct Quality {
+    size_t total = 0;
+    size_t lost = 0;
+};
+
+// The last `window` probes that were answered or whose time is up.
+Quality Measure(const Path& path, size_t window, Clock::time_point now) {
+    Quality q;
+    for (auto it = path.probes.rbegin(); it != path.probes.rend() && q.total < window; ++it) {
+        if (it->answered) {
+            ++q.total;
+        } else if (now - it->sent >= kAnswerTimeout) {
+            ++q.total;
+            ++q.lost;
+        }
+    }
+    return q;
+}
+
+void UpdatePaths(Session& s) {
+    if (s.direct_mode) {
+        std::erase_if(s.paths, [&](const Path& p) { return !(p.to == *s.direct); });
+        return;
+    }
+    std::erase_if(s.paths, [&](const Path& p) { return !KnownAddress(s, p.to); });
+    const auto add = [&](const Endpoint& to) {
+        if (std::ranges::none_of(s.paths, [&](const Path& p) { return p.to == to; })) {
+            s.paths.push_back({.to = to});
+        }
+    };
+    add(s.peer);
+    if (s.seen) {
+        add(*s.seen);
+    }
+}
+
+// Decides between the relay and a direct path from the probes so far.
+void ChoosePath(Session& s, Clock::time_point now) {
+    if (s.direct_mode) {
+        const auto q = s.paths.empty() ? Quality{} : Measure(s.paths.front(), kProbeWindow, now);
+        const bool silent = now - s.last_answer >= kDirectLostAfter;
+        if (silent || q.lost >= kMinLostToLeaveDirect) {
+            GoRelayed(s, now);
+            Log(LogLevel::Info, "Relay: direct path to peer " + Quoted(s.name) +
+                                    (silent ? " stopped answering"
+                                            : " lost " + std::to_string(q.lost) + " of the last " +
+                                                  std::to_string(q.total) + " test packets") +
+                                    ", back to the relay");
+        }
+        return;
+    }
+    if (!s.active || now < s.retry_at) {
+        return;
+    }
+    const bool fast = now - s.fast_since < kFastProbeTime;
+    for (const Path& path : s.paths) {
+        if (!fast) {
+            const auto q = Measure(path, kSlowWindow, now);
+            if (q.total >= kSlowWindow && q.lost == 0) {
+                s.fast_since = now;
+                s.paths.clear();
+                return;
+            }
+            continue;
+        }
+        const auto q = Measure(path, kProbeWindow, now);
+        if (q.total < kProbeWindow || q.lost > kMaxLostToGoDirect) {
+            continue;
+        }
+        s.active = false;
+        s.direct_mode = true;
+        s.direct = path.to;
+        if (!(path.to == s.peer)) {
+            s.heard = path.to;
+        }
+        Log(LogLevel::Info, "Relay: direct path to peer " + Quoted(s.name) + " works (" +
+                                EndpointText(path.to) + ", lost " + std::to_string(q.lost) +
+                                " of " + std::to_string(q.total) +
+                                " test packets), leaving the relay");
+        return;
+    }
 }
 
 u64 ReadSession(const u8* in) {
@@ -200,6 +325,32 @@ void SetServer(const std::string& server) {
     }
 }
 
+void SetHideIp(bool hide) {
+    auto& state = Instance();
+    {
+        std::scoped_lock lock{state.mutex};
+        if (state.hide_ip == hide) {
+            return;
+        }
+        state.hide_ip = hide;
+    }
+    if (hide) {
+        Log(LogLevel::Info, "Relay: Hide my IP is on, matches only go through the relay");
+    }
+}
+
+void AddServer(const Endpoint& server) {
+    auto& state = Instance();
+    std::scoped_lock lock{state.mutex};
+    state.servers.insert(Ipv4(server));
+}
+
+bool Blocked(const Endpoint& to) {
+    auto& state = Instance();
+    std::scoped_lock lock{state.mutex};
+    return state.hide_ip && !state.servers.contains(Ipv4(to));
+}
+
 bool Configured() {
     auto& state = Instance();
     std::scoped_lock lock{state.mutex};
@@ -237,8 +388,11 @@ void RegisterPeer(u64 session, const Endpoint& peer, std::string_view peer_name)
         Log(LogLevel::Info,
             "Relay: standing by for peer " + Quoted(s.name) + " (session " + Hex(session) + ")");
     }
-    if (!s.active) {
+    if (!s.active || state.hide_ip) {
         s.peer = peer;
+    }
+    if (state.hide_ip && !s.active) {
+        GoRelayed(s, Clock::now()); // never try the direct path
     }
 }
 
@@ -246,7 +400,8 @@ void Activate(u64 session, std::string_view reason) {
     auto& state = Instance();
     std::scoped_lock lock{state.mutex};
     const auto it = state.sessions.find(session);
-    if (!state.server || it == state.sessions.end() || it->second.active) {
+    if (!state.server || it == state.sessions.end() || it->second.active ||
+        it->second.direct_mode) {
         return;
     }
     GoRelayed(it->second, Clock::now());
@@ -260,6 +415,13 @@ bool IsActive(u64 session) {
     std::scoped_lock lock{state.mutex};
     const auto it = state.sessions.find(session);
     return it != state.sessions.end() && it->second.active;
+}
+
+bool InUse(u64 session) {
+    auto& state = Instance();
+    std::scoped_lock lock{state.mutex};
+    const auto it = state.sessions.find(session);
+    return it != state.sessions.end() && (it->second.active || it->second.direct_mode);
 }
 
 void Forget(u64 session) {
@@ -340,26 +502,26 @@ Inbound HandleDirect(State& state, std::span<const u8> packet, const Endpoint& f
         payload->resize(kHeaderSize);
         WriteHeader(payload->data(), kTypeProbeAnswer, it->first);
         (*payload)[6] = known ? 1 : 0;
+        (*payload)[7] = packet[7]; // the probe's number
         return Inbound::Reply;
     }
     case kTypeProbeAnswer:
-        if (packet[6] != 1 || !KnownAddress(s, from) || !(s.active || s.direct_mode)) {
+        if (packet[6] != 1 || !(s.active || s.direct_mode)) {
             return Inbound::Consumed;
         }
-        if (!s.direct || !(*s.direct == from)) {
-            s.direct = from;
-            s.answers = 0;
-        }
-        ++s.answers;
-        s.last_answer = now;
-        if (s.active && s.answers >= kAnswersToGoDirect) {
-            s.active = false;
-            s.direct_mode = true;
-            if (!(from == s.peer)) {
-                s.heard = from;
+        for (Path& path : s.paths) {
+            if (!(path.to == from)) {
+                continue;
             }
-            Log(LogLevel::Info, "Relay: direct path to peer " + Quoted(s.name) + " works (" +
-                                    EndpointText(from) + "), leaving the relay");
+            for (auto probe = path.probes.rbegin(); probe != path.probes.rend(); ++probe) {
+                if (probe->number == packet[7]) {
+                    if (!probe->answered && now - probe->sent < kAnswerTimeout) {
+                        probe->answered = true;
+                        s.last_answer = now;
+                    }
+                    break;
+                }
+            }
         }
         return Inbound::Consumed;
     default:
@@ -373,6 +535,10 @@ Inbound HandleInbound(std::span<const u8> packet, const Endpoint& from, std::vec
                       Endpoint* peer) {
     auto& state = Instance();
     std::scoped_lock lock{state.mutex};
+    if (state.hide_ip && !(state.server && from == *state.server)) {
+        // Players only reach us through the relay; an answer would show them our address.
+        return state.servers.contains(Ipv4(from)) ? Inbound::NotRelay : Inbound::Consumed;
+    }
     if (!state.server) {
         return Inbound::NotRelay;
     }
@@ -399,16 +565,15 @@ Inbound HandleInbound(std::span<const u8> packet, const Endpoint& from, std::vec
         }
         s.acked = true;
         s.others = packet[6];
-        if (packet[6] > 0 && packet.size() >= kHeaderSize + 6) {
-            Endpoint seen;
-            auto* in = reinterpret_cast<sockaddr_in*>(&seen.addr);
-            in->sin_family = AF_INET;
-            std::memcpy(&in->sin_addr, packet.data() + kHeaderSize, 4);
-            std::memcpy(&in->sin_port, packet.data() + kHeaderSize + 4, 2);
+        if (packet[6] > 0 && packet.size() >= kHeaderSize + 6 && s.peer.Family() == AF_INET) {
+            // Only the port is used: the address comes from matchmaking, not from the relay.
+            Endpoint seen = s.peer;
+            std::memcpy(&reinterpret_cast<sockaddr_in*>(&seen.addr)->sin_port,
+                        packet.data() + kHeaderSize + 4, 2);
             if (!s.seen || !(*s.seen == seen)) {
                 s.seen = seen;
-                Log(LogLevel::Info,
-                    "Relay: the relay sees peer " + Quoted(s.name) + " at " + EndpointText(seen));
+                Log(LogLevel::Info, "Relay: the relay sees peer " + Quoted(s.name) + " on port " +
+                                        std::to_string(seen.Port()));
             }
         }
         return Inbound::Consumed;
@@ -440,11 +605,6 @@ std::vector<ControlPacket> DueControlPackets() {
         return out;
     }
     const auto now = Clock::now();
-    const auto probe = [&](u64 session, const Endpoint& to) {
-        ControlPacket p{to, std::vector<u8>(kHeaderSize)};
-        WriteHeader(p.data.data(), kTypeProbe, session);
-        out.push_back(std::move(p));
-    };
     for (auto& [session, s] : state.sessions) {
         if (!s.acked && !s.warned_no_ack && now - s.registered >= kAckWarnAfter) {
             s.warned_no_ack = true;
@@ -452,24 +612,26 @@ std::vector<ControlPacket> DueControlPackets() {
                                        " yet. Is it running, and is UDP port " +
                                        std::to_string(state.server->Port()) + " open on it?");
         }
-        if (s.direct_mode && now - s.last_answer >= kDirectLostAfter) {
-            GoRelayed(s, now);
-            Log(LogLevel::Info, "Relay: direct path to peer " + Quoted(s.name) +
-                                    " stopped answering, back to the relay");
-        }
-        if (s.active || s.direct_mode) {
-            const auto interval = !s.direct_mode && now - s.relayed_since >= kSlowProbeAfter
-                                      ? kSlowProbeInterval
-                                      : kProbeInterval;
-            if (now - s.last_probe >= interval) {
+        if (!state.hide_ip && (s.active || s.direct_mode)) {
+            UpdatePaths(s);
+            ChoosePath(s, now);
+            const bool fast = s.direct_mode || now - s.fast_since < kFastProbeTime;
+            if (now - s.last_probe >=
+                (fast ? Clock::duration{kProbeInterval} : Clock::duration{kSlowProbeInterval})) {
                 s.last_probe = now;
-                if (s.direct_mode) {
-                    probe(session, *s.direct);
-                } else {
-                    probe(session, s.peer);
-                    if (s.seen && !(*s.seen == s.peer)) {
-                        probe(session, *s.seen);
+                for (Path& path : s.paths) {
+                    if (++path.last_number == 0) {
+                        path.last_number = 1; // 0 is what builds without numbers answer
                     }
+                    path.probes.push_back(
+                        {.number = path.last_number, .answered = false, .sent = now});
+                    if (path.probes.size() > kProbeWindow * 2) {
+                        path.probes.pop_front();
+                    }
+                    ControlPacket p{path.to, std::vector<u8>(kHeaderSize)};
+                    WriteHeader(p.data.data(), kTypeProbe, session);
+                    p.data[7] = path.last_number;
+                    out.push_back(std::move(p));
                 }
             }
         }

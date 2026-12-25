@@ -63,7 +63,11 @@ void SettingsWindow::LoadSettings(std::string profile) {
     windowWidthSetting = EmulatorSettings.GetWindowWidth();
     hdrAllowedSetting = EmulatorSettings.IsHdrAllowed();
     fsrEnabledSetting = EmulatorSettings.IsFsrEnabled();
-    bootScreenSetting = Core::GraphicsBoot::LoadConfig().show_screen;
+    {
+        const auto boot_config = Core::GraphicsBoot::LoadConfig();
+        bootScreenSetting = boot_config.show_screen;
+        hideIpSetting = boot_config.online.connection == Core::GraphicsBoot::Connection::HideIp;
+    }
     rcasEnabledSetting = EmulatorSettings.IsRcasEnabled();
     rcasAttenuationSetting = static_cast<float>(EmulatorSettings.GetRcasAttenuation() * 0.001f);
 
@@ -123,6 +127,10 @@ void SettingsWindow::SaveSettings(std::string profile) {
     {
         auto boot_config = Core::GraphicsBoot::LoadConfig();
         boot_config.show_screen = bootScreenSetting;
+        using Core::GraphicsBoot::Connection;
+        if (hideIpSetting != (boot_config.online.connection == Connection::HideIp)) {
+            boot_config.online.connection = hideIpSetting ? Connection::HideIp : Connection::Direct;
+        }
         Core::GraphicsBoot::SaveConfig(boot_config);
     }
     EmulatorSettings.SetRcasEnabled(rcasEnabledSetting, isSpecific);
@@ -725,6 +733,7 @@ void SettingsWindow::DrawSettingsTable(SettingsCategory category) {
             ImGui::TableSetupColumn("Value");
 
             AddSettingCheckbox("Show Graphics Screen When a Game Starts", bootScreenSetting);
+            AddSettingCheckbox("Hide My IP Online (Next Game Start)", hideIpSetting);
             AddSettingCombo("Display Mode", fullscreenModeSetting, fullscreenModeOptions);
             AddSettingCombo("Present Mode", presentModeSetting, presentModeOptions);
             AddSettingSliderInt("Window Width", windowWidthSetting, 0, 8000);

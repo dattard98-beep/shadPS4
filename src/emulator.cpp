@@ -620,13 +620,18 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         }
     }
     const auto boot_config = Core::GraphicsBoot::LoadConfig();
-    if (boot_config.show_screen) {
+    const bool godzilla = id == "CUSA02046" || id == "CUSA02058";
+    if (boot_config.show_screen ||
+        (godzilla && Core::GraphicsBoot::AskConnection(boot_config.online))) {
         auto boot_icon = mnt->ReadFile("/app0/sce_sys/icon0.png");
-        if (!BootScreen::Show(title, boot_icon.value_or(std::vector<u8>{}))) {
+        if (!BootScreen::Show(title, boot_icon.value_or(std::vector<u8>{}), godzilla)) {
             std::quick_exit(0);
         }
     } else {
         Core::GraphicsBoot::ApplySaved(boot_config);
+    }
+    if (godzilla) {
+        Core::GraphicsBoot::ApplyOnline(Core::GraphicsBoot::LoadConfig().online);
     }
 
     window = std::make_unique<Frontend::WindowSDL>(EmulatorSettings.GetWindowWidth(),

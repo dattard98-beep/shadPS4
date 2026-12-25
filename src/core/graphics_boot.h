@@ -4,6 +4,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,12 +47,23 @@ struct Choice {
     bool fps_counter = false;
 };
 
+// How online matches connect. Unset until the player picks one, then never asked again.
+enum class Connection { Unset = 0, Direct = 1, HideIp = 2 };
+
+struct Online {
+    Connection connection = Connection::Unset;
+    // Only set once changed on the screen; until then the emulator's own settings apply.
+    std::optional<bool> open_port;
+    std::optional<bool> share_mods;
+};
+
 struct BootConfig {
     bool show_screen = true;
     int countdown_seconds = 10;
     bool auto_mode = true;
     bool have_custom = false;
     Choice custom;
+    Online online;
 };
 
 // Needs SDL video to be initialized.
@@ -68,6 +80,10 @@ const char* PresetLabel(int preset);
 
 // Applied as game-specific values so the launcher's saved config is left untouched.
 void Apply(const Choice& c);
+
+void ApplyOnline(const Online& online);
+// True if online play is on and the player has not picked a connection yet.
+bool AskConnection(const Online& online);
 
 std::filesystem::path ConfigPath();
 BootConfig LoadConfig();

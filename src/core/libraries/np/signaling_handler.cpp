@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include "common/logging/ip_scrub.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "common/thread.h"
@@ -54,14 +55,28 @@ std::string OnlineIdString(const OrbisNpOnlineId& online_id) {
     return NpSignaling::OnlineIdToString(online_id);
 }
 
-std::string FormatIpv4(u32 addr_nbo) {
-    const auto* b = reinterpret_cast<const u8*>(&addr_nbo);
-    return fmt::format("{}.{}.{}.{}", b[0], b[1], b[2], b[3]);
-}
+using Common::Log::IpText;
 
 // Both players compute the same relay session id from their two online ids.
 u64 RelaySessionLocked(const NpSignaling::PeerTransport& t) {
     return Net::P2PRelaySession(OnlineIdString(t.local_online_id), OnlineIdString(t.online_id));
+}
+
+bool HidingIp() {
+    return NpMatching2::OpenHostMatchingActive() && EmulatorSettings.IsHideIp();
+}
+
+// With "Hide my IP" on a peer has to be on the relay before the first packet to it.
+void RelayFirstIfHidingLocked(const NpSignaling::PeerTransport& t) {
+    if (HidingIp() && t.addr != 0 && t.port != 0 && t.local_online_id.data[0] != '\0') {
+        Net::P2PRelayRegister(RelaySessionLocked(t), t.addr, t.port, OnlineIdString(t.online_id));
+    }
+}
+
+// The address our packets tell the peer to use: none while hiding it.
+u32 MappedAddrForPeer() {
+    return HidingIp() ? 0
+                      : Common::Singleton<NetUtil::NetUtilInternal>::Instance()->GetExternalIp();
 }
 
 // After this long without a working direct path, both sides move the peer to the relay.
@@ -76,7 +91,7 @@ void LogTransportSummaryLocked(const NpSignaling::PeerTransport& t, const char* 
              "Connection summary: peer '{}' {} after {:.1f}s | sent {} packets, received {} | "
              "server gave {}:{}, last used {}:{} | we are {} | path {}",
              OnlineIdString(t.online_id), result, secs, t.tx_packets, t.rx_packets,
-             FormatIpv4(t.first_addr), Net::sceNetNtohs(t.first_port), FormatIpv4(t.addr),
+             IpText(t.first_addr), Net::sceNetNtohs(t.first_port), IpText(t.addr),
              Net::sceNetNtohs(t.port), NpMatching2::IsLocalP2PReachable() ? "OPEN" : "BLOCKED",
              Net::P2PRelayIsActive(RelaySessionLocked(t)) ? "RELAY" : "direct");
 }
@@ -126,8 +141,8 @@ void HandleStunEcho(const NpSignaling::StunEcho& echo) {
             ctx.ext_addr.store(echo.ext_ip);
             ctx.ext_port.store(echo.ext_port);
             ctx.stun_cv.notify_all();
-            LOG_DEBUG(Lib_NpSignaling, "STUN echo: ctxId={} ext_addr={:#x} ext_port={}", ctx_id,
-                      echo.ext_ip, Net::sceNetNtohs(echo.ext_port));
+            LOG_DEBUG(Lib_NpSignaling, "STUN echo: ctxId={} ext_addr={} ext_port={}", ctx_id,
+                      IpText(echo.ext_ip), Net::sceNetNtohs(echo.ext_port));
         }
     }
 
@@ -249,15 +264,16 @@ bool PublishSignalingInfo(const OrbisNpOnlineId& online_id) {
         return false;
     }
 
+    Net::P2PRelayAddServer(server_addr, server_udp);
     NpSignaling::StunPing ping{};
     std::memcpy(ping.online_id, online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
     ping.local_ip = NpSignaling::Transport::AdvertisedAddr();
 
     const int rc =
         NpSignaling::Transport::SignalingSendTo(&ping, sizeof(ping), server_addr, server_udp);
-    LOG_DEBUG(Lib_NpSignaling, "PublishSignalingInfo: id='{}' server={:#x}:{} local_ip={:#x} rc={}",
-              OnlineIdString(online_id), server_addr, Net::sceNetNtohs(server_udp), ping.local_ip,
-              rc);
+    LOG_DEBUG(Lib_NpSignaling, "PublishSignalingInfo: id='{}' server={}:{} local_ip={} rc={}",
+              OnlineIdString(online_id), IpText(server_addr), Net::sceNetNtohs(server_udp),
+              IpText(ping.local_ip), rc);
     return rc >= 0;
 }
 
@@ -556,8 +572,7 @@ NpSignaling::SignalingHandshake MakeHandshakeLocked(const NpSignaling::PeerTrans
     pkt.from_conn_id = static_cast<u32>(transport.transport_id);
     std::memcpy(pkt.online_id_from, transport.local_online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
     std::memcpy(pkt.online_id_to, transport.online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
-    auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
-    pkt.mapped_addr = netinfo->GetExternalIp();
+    pkt.mapped_addr = MappedAddrForPeer();
     pkt.mapped_port = 0;
     return pkt;
 }
@@ -565,11 +580,13 @@ NpSignaling::SignalingHandshake MakeHandshakeLocked(const NpSignaling::PeerTrans
 void SendHandshakeLocked(NpSignaling::PeerTransport& transport,
                          const NpSignaling::SignalingHandshake& pkt) {
     if (transport.addr == 0 || transport.port == 0) {
-        LOG_DEBUG(
-            Lib_NpSignaling, "Signaling handshake skipped: transport={} kind={} endpoint={:#x}:{}",
-            transport.transport_id, pkt.kind, transport.addr, Net::sceNetNtohs(transport.port));
+        LOG_DEBUG(Lib_NpSignaling,
+                  "Signaling handshake skipped: transport={} kind={} endpoint={}:{}",
+                  transport.transport_id, pkt.kind, IpText(transport.addr),
+                  Net::sceNetNtohs(transport.port));
         return;
     }
+    RelayFirstIfHidingLocked(transport);
     transport.last_handshake_send_us = NpSignaling::NowUs();
     if (transport.first_send_us == 0) {
         transport.first_send_us = transport.last_handshake_send_us;
@@ -579,9 +596,10 @@ void SendHandshakeLocked(NpSignaling::PeerTransport& transport,
     ++transport.tx_packets;
     const int rc =
         NpSignaling::Transport::SignalingSendTo(&pkt, sizeof(pkt), transport.addr, transport.port);
-    LOG_DEBUG(
-        Lib_NpSignaling, "Signaling handshake send: transport={} kind={} endpoint={:#x}:{} rc={}",
-        transport.transport_id, pkt.kind, transport.addr, Net::sceNetNtohs(transport.port), rc);
+    LOG_DEBUG(Lib_NpSignaling,
+              "Signaling handshake send: transport={} kind={} endpoint={}:{} rc={}",
+              transport.transport_id, pkt.kind, IpText(transport.addr),
+              Net::sceNetNtohs(transport.port), rc);
     SyncSig1ConnectionsForTransportLocked(transport.transport_id);
 }
 
@@ -595,8 +613,7 @@ NpSignaling::SignalingControl MakeControlLocked(const NpSignaling::ConnectionInf
         std::memcpy(pkt.online_id_from, transport->local_online_id.data,
                     ORBIS_NP_ONLINEID_MAX_LENGTH);
         std::memcpy(pkt.online_id_to, transport->online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
-        auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
-        pkt.mapped_addr = netinfo->GetExternalIp();
+        pkt.mapped_addr = MappedAddrForPeer();
         pkt.mapped_port = 0;
         return pkt;
     }
@@ -611,8 +628,7 @@ NpSignaling::SignalingControl MakeControlLocked(const NpSignaling::PeerTransport
     pkt.from_conn_id = static_cast<u32>(transport.transport_id);
     std::memcpy(pkt.online_id_from, transport.local_online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
     std::memcpy(pkt.online_id_to, transport.online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
-    auto* netinfo = Common::Singleton<NetUtil::NetUtilInternal>::Instance();
-    pkt.mapped_addr = netinfo->GetExternalIp();
+    pkt.mapped_addr = MappedAddrForPeer();
     pkt.mapped_port = 0;
     return pkt;
 }
@@ -625,13 +641,14 @@ void SendActivate(const NpSignaling::ConnectionInfo& ci) {
                   ci.conn_id, ci.transport_id);
         return;
     }
+    RelayFirstIfHidingLocked(*transport);
     const NpSignaling::SignalingControl pkt =
         MakeControlLocked(ci, NpSignaling::ControlKind::ActivationRequest);
     const int rc =
         NpSignaling::Transport::ControlSendTo(&pkt, sizeof(pkt), transport->addr, transport->port);
     LOG_DEBUG(Lib_NpSignaling,
-              "Signaling activate send: conn={} transport={} peer='{}' endpoint={:#x}:{} rc={}",
-              ci.conn_id, ci.transport_id, OnlineIdString(ci.online_id), transport->addr,
+              "Signaling activate send: conn={} transport={} peer='{}' endpoint={}:{} rc={}",
+              ci.conn_id, ci.transport_id, OnlineIdString(ci.online_id), IpText(transport->addr),
               Net::sceNetNtohs(transport->port), rc);
 }
 
@@ -825,7 +842,7 @@ void EstablishConnection(s32 transport_id, bool peer_activated_hint) {
             transport->last_peer_rx_us = NpSignaling::NowUs();
             first_establish = true;
             LogTransportSummaryLocked(*transport, "CONNECTED");
-            if (!Net::P2PRelayIsActive(RelaySessionLocked(*transport))) {
+            if (!Net::P2PRelayInUse(RelaySessionLocked(*transport))) {
                 Net::P2PRelayForget(RelaySessionLocked(*transport)); // direct path works
             }
 
@@ -936,8 +953,8 @@ void ProcessPendingActivations() {
             SyncSig1StatusLocked(it->second, *transport);
             LOG_DEBUG(Lib_NpSignaling,
                       "Signaling activation resolved: conn={} transport={} peer='{}' "
-                      "endpoint={:#x}:{} start_handshake={}",
-                      act.conn_id, it->second.transport_id, act.peer_online_id, peer_addr,
+                      "endpoint={}:{} start_handshake={}",
+                      act.conn_id, it->second.transport_id, act.peer_online_id, IpText(peer_addr),
                       Net::sceNetNtohs(peer_port), act.start_handshake);
             SendActivate(it->second);
             already_established = transport->state == NpSignaling::ConnState::Established;
@@ -968,8 +985,8 @@ void LogUnknownHandshakePeer(const std::string& from_id, u32 from_addr, u16 from
         return;
     }
     LOG_INFO(Lib_NpSignaling,
-             "Signaling: handshake kind={} from unknown peer '{}' at {:#x}:{} ignored", kind,
-             from_id, from_addr, Net::sceNetNtohs(from_port));
+             "Signaling: handshake kind={} from unknown peer '{}' at {}:{} ignored", kind, from_id,
+             IpText(from_addr), Net::sceNetNtohs(from_port));
 }
 
 // Players behind the same router often cannot reach each other through its public address. While
@@ -1005,7 +1022,7 @@ void SendPredictedPortProbe(s32 transport_id) {
     auto* transport = GetTransportLocked(transport_id);
     if (!transport || transport->last_peer_rx_us != 0 ||
         transport->state == NpSignaling::ConnState::Established || transport->addr == 0 ||
-        transport->port == 0 || Net::P2PRelayIsActive(RelaySessionLocked(*transport))) {
+        transport->port == 0 || Net::P2PRelayInUse(RelaySessionLocked(*transport))) {
         return;
     }
     const u32 round = transport->punch_round++;
@@ -1015,9 +1032,8 @@ void SendPredictedPortProbe(s32 transport_id) {
         return;
     }
     if (round == kDirectRounds) {
-        LOG_INFO(Lib_NpSignaling,
-                 "Signaling: no reply from {:#x}:{} yet; also probing nearby ports",
-                 transport->addr, Net::sceNetNtohs(transport->port));
+        LOG_INFO(Lib_NpSignaling, "Signaling: no reply from {}:{} yet; also probing nearby ports",
+                 IpText(transport->addr), Net::sceNetNtohs(transport->port));
     }
     const u32 k = (round - kDirectRounds) % 16;
     const s32 offset = static_cast<s32>(k / 2 + 1) * ((k % 2 == 0) ? 1 : -1);
@@ -1055,9 +1071,9 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port,
             // saw, and replies sent to the server-reported port never arrive.
             if (from_addr != 0 && from_port != 0 && (t.addr != from_addr || t.port != from_port)) {
                 LOG_INFO(Lib_NpSignaling,
-                         "Signaling: peer '{}' reached us from {:#x}:{} (was {:#x}:{}); using "
+                         "Signaling: peer '{}' reached us from {}:{} (was {}:{}); using "
                          "that endpoint",
-                         from_id, from_addr, Net::sceNetNtohs(from_port), t.addr,
+                         from_id, IpText(from_addr), Net::sceNetNtohs(from_port), IpText(t.addr),
                          Net::sceNetNtohs(t.port));
                 t.addr = from_addr;
                 t.port = from_port;
@@ -1407,8 +1423,8 @@ void SyncMatching2Peers() {
                 static_cast<NpMatching2::OrbisNpMatching2RoomMemberId>(s.member_id),
                 NpMatching2::ORBIS_NP_MATCHING2_SIGNALING_EVENT_ESTABLISHED, ORBIS_OK);
             LOG_INFO(Lib_NpMatching2,
-                     "Matching2 signaling established: ctx={} room={} member={} addr={:#x}:{}",
-                     s.ctx_id, s.room_id, s.member_id, s.addr, Net::sceNetNtohs(s.port));
+                     "Matching2 signaling established: ctx={} room={} member={} addr={}:{}",
+                     s.ctx_id, s.room_id, s.member_id, IpText(s.addr), Net::sceNetNtohs(s.port));
         }
     }
 }
@@ -1483,9 +1499,9 @@ void ThreadMain() {
         }
 
         const auto now = std::chrono::steady_clock::now();
-        if (now - last_relay_update >= std::chrono::milliseconds(250)) {
+        if (now - last_relay_update >= std::chrono::milliseconds(50)) {
             last_relay_update = now;
-            Net::P2PRelayUpdate(EmulatorSettings.GetRelayServer());
+            Net::P2PRelayUpdate(EmulatorSettings.GetRelayServer(), HidingIp());
         }
         DrainControlPackets();
         DrainSignalingPackets();

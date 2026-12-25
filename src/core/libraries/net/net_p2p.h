@@ -36,12 +36,15 @@ int P2PModSyncSendTo(const void* data, u32 len, u32 dest_addr, u16 dest_port);
 int P2PModSyncRecvFrom(void* buf, u32 len, u32* from_addr, u16* from_port);
 
 // Relay fallback (see core/net/p2p_relay.h). Addresses and ports in network order.
-void P2PRelayUpdate(const std::string& server); // applies the setting, sends keepalives
+// Applies the settings, sends keepalives and direct probes. Call it about every 50 ms.
+void P2PRelayUpdate(const std::string& server, bool hide_ip);
 bool P2PRelayConfigured();
 u64 P2PRelaySession(std::string_view online_id_a, std::string_view online_id_b);
 void P2PRelayRegister(u64 session, u32 addr, u16 port, std::string_view peer_name);
 void P2PRelayActivate(u64 session, std::string_view reason);
 bool P2PRelayIsActive(u64 session);
+bool P2PRelayInUse(u64 session);            // relayed, or direct after it was relayed
+void P2PRelayAddServer(u32 addr, u16 port); // may be contacted while hiding our address
 void P2PRelayForget(u64 session);
 
 } // namespace Libraries::Net

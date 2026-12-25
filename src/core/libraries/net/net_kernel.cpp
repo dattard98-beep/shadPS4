@@ -100,7 +100,8 @@ void InstallKernelIntegration() {
             },
         .p2p_started =
             [](u16 port) {
-                if (!EmulatorSettings.IsConnectedToNetwork() || !EmulatorSettings.IsUPnPEnabled()) {
+                if (!EmulatorSettings.IsConnectedToNetwork() || !EmulatorSettings.IsUPnPEnabled() ||
+                    EmulatorSettings.IsHideIp()) {
                     LOG_INFO(Lib_Net, "P2P on UDP port {}: UPnP forwarding off", port);
                     return;
                 }

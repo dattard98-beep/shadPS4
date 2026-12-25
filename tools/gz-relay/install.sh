@@ -2,11 +2,14 @@
 # SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Installs the shadPS4 P2P relay as a service on Ubuntu (e.g. an Oracle Cloud free VM).
-# Usage: curl -fsSL https://raw.githubusercontent.com/dattard98-beep/shadPS4/godzilla-rudp/tools/gz-relay/install.sh | sudo bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/dattard98-beep/shadPS4/net-latency/tools/gz-relay/install.sh | sudo bash
+# Run it again to update the relay.
 set -euo pipefail
 
 PORT="${RELAY_PORT:-3659}"
-SRC="https://raw.githubusercontent.com/dattard98-beep/shadPS4/godzilla-rudp/tools/gz-relay/gz_relay.py"
+# The branch with the newest relay; it has to match the branch in the usage line above.
+BRANCH="${RELAY_BRANCH:-net-latency}"
+SRC="https://raw.githubusercontent.com/dattard98-beep/shadPS4/${BRANCH}/tools/gz-relay/gz_relay.py"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run with sudo." >&2

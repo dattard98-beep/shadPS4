@@ -11,6 +11,7 @@
 #include <string>
 
 #include "common/elf_info.h"
+#include "common/logging/ip_scrub.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
 #include "core/emulator_settings.h"
@@ -68,6 +69,7 @@ bool SendMatching2StunPing(const ContextObject& ctx) {
         return false;
     }
 
+    Net::P2PRelayAddServer(server_addr, server_udp);
     Matching2StunPing ping{};
     ping.cmd = 0x01;
     std::memcpy(ping.online_id, ctx.online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH);
@@ -76,9 +78,9 @@ bool SendMatching2StunPing(const ContextObject& ctx) {
     const int rc =
         NpSignaling::Transport::SignalingSendTo(&ping, sizeof(ping), server_addr, server_udp);
     LOG_DEBUG(Lib_NpMatching2,
-              "Matching2 STUN ping: ctx={} online_id='{}' server={:#x}:{} local_ip={:#x} rc={}",
-              ctx.ctx_id, OnlineIdToString(ctx.online_id), server_addr,
-              Libraries::Net::sceNetNtohs(server_udp), ping.local_ip, rc);
+              "Matching2 STUN ping: ctx={} online_id='{}' server={}:{} local_ip={} rc={}",
+              ctx.ctx_id, OnlineIdToString(ctx.online_id), Common::Log::IpText(server_addr),
+              Libraries::Net::sceNetNtohs(server_udp), Common::Log::IpText(ping.local_ip), rc);
     return rc >= 0;
 }
 
@@ -185,15 +187,17 @@ bool OpenHostMatchingActive() {
 }
 
 bool IsLocalP2PReachable() {
-    const bool forwarded = EmulatorSettings.IsP2PPortForwarded();
-    const bool upnp = Net::UPnPClient::Instance().IsPortMapped();
+    const bool hidden = EmulatorSettings.IsHideIp(); // others only reach us through the relay
+    const bool forwarded = !hidden && EmulatorSettings.IsP2PPortForwarded();
+    const bool upnp = !hidden && Net::UPnPClient::Instance().IsPortMapped();
     const bool open = forwarded || upnp;
     static std::atomic<int> last_logged{-1};
     if (last_logged.exchange(open ? 1 : 0) != (open ? 1 : 0)) {
         LOG_INFO(Lib_NpMatching2, "Reachability: {} ({})", open ? "OPEN" : "BLOCKED",
-                 forwarded ? "p2p_port_forwarded is set"
-                 : upnp    ? "UPnP forwarded the P2P port"
-                           : "no UPnP on the router and p2p_port_forwarded is off");
+                 hidden      ? "Hide my IP is on"
+                 : forwarded ? "p2p_port_forwarded is set"
+                 : upnp      ? "UPnP forwarded the P2P port"
+                             : "no UPnP on the router and p2p_port_forwarded is off");
     }
     return open;
 }
@@ -448,8 +452,9 @@ s32 FillMatching2LocalNetInfo(void* info) {
     }
     out->_pad_14 = 0;
 
-    LOG_DEBUG(Lib_NpMatching2, "localAddr={:#x} mappedAddr={:#x} natStatus={}", out->localAddr,
-              out->mappedAddr, out->natStatus);
+    LOG_DEBUG(Lib_NpMatching2, "localAddr={} mappedAddr={} natStatus={}",
+              Common::Log::IpText(out->localAddr), Common::Log::IpText(out->mappedAddr),
+              out->natStatus);
     return ORBIS_OK;
 }
 
