@@ -290,7 +290,7 @@ PS4_SYSV_ABI void* IoThreadMain(void*) {
     auto& state = State();
     while (state.io_running.load()) {
         PollOnce(true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Common::AccurateSleep(std::chrono::milliseconds(1), nullptr, false);
     }
     LOG_INFO(Lib_Rudp, "internal I/O thread stopped");
     return nullptr;
