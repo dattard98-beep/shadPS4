@@ -238,6 +238,10 @@ void Transport::ThreadMain() {
             case Relay::Inbound::Data:
                 HandlePacket(relayed, relayed_from, now);
                 break;
+            case Relay::Inbound::Reply:
+                Host::SendTo(socket_, relayed.data(), relayed.size(), 0, sender.Sockaddr(),
+                             sender.Length());
+                break;
             case Relay::Inbound::Consumed:
                 break;
             }
