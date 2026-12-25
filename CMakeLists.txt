@@ -794,6 +794,7 @@ set(DEV_TOOLS src/core/devtools/layer.cpp
 set(COMMON src/common/logging/classes.cpp
            src/common/logging/classes.h
            src/common/logging/formatter.h
+           src/common/logging/ip_scrub.h
            src/common/logging/log.cpp
            src/common/logging/log.h
            src/common/logging/log_file_sink.h
@@ -1048,6 +1049,8 @@ set(CORE src/core/aerolib/stubs.cpp
          src/core/emulator_state.cpp
          src/core/emulator_state.h
          src/core/emulator_settings.cpp
+         src/core/online_boot.cpp
+         src/core/online_boot.h
          src/core/emulator_settings.h
          src/core/user_manager.cpp
          src/core/user_manager.h

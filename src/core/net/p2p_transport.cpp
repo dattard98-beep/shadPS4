@@ -297,6 +297,9 @@ Error Transport::SendPacket(std::span<const u8> packet, const Endpoint& to) {
                             relay->Length())
             .error;
     }
+    if (Relay::Blocked(to)) {
+        return Error::Ok; // like any lost packet
+    }
     const auto r =
         Host::SendTo(socket_, packet.data(), packet.size(), 0, to.Sockaddr(), to.Length());
     return r.error;

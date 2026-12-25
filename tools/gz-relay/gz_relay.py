@@ -5,8 +5,9 @@
 
 Two players who cannot reach each other directly both send their packets here; the relay
 forwards each packet to the other player in the same session. See src/core/net/p2p_relay.h for
-the wire format. No game data is read or stored. Bind answers also carry the other player's
-address as seen here, so the two players can try to reach each other directly.
+the wire format. No game data is read or stored. Bind answers also carry the port the other
+player is seen on, so the two players can try to reach each other directly. They never carry an
+IP address, because anyone who knows two online ids can send a bind.
 
 Usage: python3 gz_relay.py [--port 3659] [--duckdns-domain NAME --duckdns-token TOKEN]
 
@@ -17,7 +18,6 @@ With the DuckDNS options it also keeps NAME.duckdns.org pointed at this machine'
 import argparse
 import asyncio
 import logging
-import socket
 import struct
 import time
 import urllib.parse
@@ -94,10 +94,10 @@ class Relay(asyncio.DatagramProtocol):
         if ptype == T_BIND:
             others = len(s.players) - 1
             reply = HEADER.pack(MAGIC, VERSION, T_ACK, others, 0, session_id)
-            # The other player's address as seen here, so both sides can try a direct path.
+            # The port the other player is seen on (never the address), for a direct path.
             for other in s.players:
                 if other != addr:
-                    reply += socket.inet_aton(other[0]) + struct.pack(">H", other[1])
+                    reply += struct.pack(">4xH", other[1])
                     break
             self.transport.sendto(reply, addr)
         elif ptype == T_DATA:

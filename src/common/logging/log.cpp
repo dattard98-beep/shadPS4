@@ -27,6 +27,7 @@ using spdlog_stdout = spdlog::sinks::stdout_color_sink_mt;
 #endif
 
 #include "common/assert.h"
+#include "common/logging/ip_scrub.h"
 #include "common/logging/log.h"
 #include "common/logging/log_file_sink.h"
 #include "common/path_util.h"
@@ -64,11 +65,15 @@ void VLog(Class log_class, Level level, const char* file, int line, const char* 
     }
     fmt::memory_buffer msg;
     fmt::vformat_to(fmt::appender(msg), format, args);
+    std::string_view text{msg.data(), msg.size()};
+    std::string scrubbed;
+    if (ScrubIps(text, &scrubbed)) {
+        text = scrubbed;
+    }
     const std::string_view fn = std::string_view(func) == "operator()" ? "lambda" : func;
     logger->log(ToSpdlog(level), "[{}] <{}> ({}) {}:{} {}: {}", NameOf(log_class),
                 NameOf(ToSpdlog(level)), Common::GetCurrentThreadName(),
-                spdlog::source_loc::basename(file), line, fn,
-                std::string_view(msg.data(), msg.size()));
+                spdlog::source_loc::basename(file), line, fn, text);
 }
 
 template <typename T>

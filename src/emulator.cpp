@@ -45,6 +45,7 @@
 #include "core/libraries/usbd/usbstorage.h"
 #include "core/linker.h"
 #include "core/memory.h"
+#include "core/online_boot.h"
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "video_core/cache_storage.h"
@@ -606,6 +607,9 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
             window_title = fmt::format("shadPS4 v{} {}/{} {} | {}", Common::g_version, remote_host,
                                        Common::g_scm_branch, Common::g_scm_desc, game_title);
         }
+    }
+    if (id == "CUSA02046" || id == "CUSA02058") {
+        Core::OnlineBoot::AskAndApply();
     }
     window = std::make_unique<Frontend::WindowSDL>(EmulatorSettings.GetWindowWidth(),
                                                    EmulatorSettings.GetWindowHeight(), controllers,

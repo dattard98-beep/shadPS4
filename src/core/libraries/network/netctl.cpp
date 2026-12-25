@@ -13,6 +13,7 @@
 #endif
 
 #include <common/singleton.h>
+#include "common/logging/ip_scrub.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/error_codes.h"
@@ -280,8 +281,8 @@ int PS4_SYSV_ABI sceNetCtlGetNatInfo(OrbisNetCtlNatInfo* nat_info) {
         }
     }
 
-    LOG_DEBUG(Lib_NetCtl, "stun_status={} nat_type={} mapped_addr={:#x}", nat_info->stun_status,
-              nat_info->nat_type, nat_info->mapped_addr);
+    LOG_DEBUG(Lib_NetCtl, "stun_status={} nat_type={} mapped_addr={}", nat_info->stun_status,
+              nat_info->nat_type, Common::Log::IpText(nat_info->mapped_addr));
     return ORBIS_OK;
 }
 

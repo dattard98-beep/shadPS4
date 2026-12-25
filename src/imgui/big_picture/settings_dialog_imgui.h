@@ -134,6 +134,7 @@ private:
     int windowHeightSetting;
     bool hdrAllowedSetting;
     bool fsrEnabledSetting;
+    bool hideIpSetting;
     bool rcasEnabledSetting;
     float rcasAttenuationSetting;
 

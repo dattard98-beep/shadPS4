@@ -17,6 +17,15 @@
 
 namespace Libraries::Net {
 
+namespace {
+
+// A crash must not leave the port open for good.
+constexpr const char* kLeaseSeconds = "3600";
+constexpr auto kRenewAfter = std::chrono::minutes{25};
+constexpr int kOnlyPermanentLeases = 725; // UPnP error of routers that take no lease time
+
+} // namespace
+
 UPnPClient& UPnPClient::Instance() {
     static UPnPClient instance;
     return instance;
@@ -25,9 +34,8 @@ UPnPClient& UPnPClient::Instance() {
 UPnPClient::~UPnPClient() {
     if (m_thread.joinable())
         m_thread.join();
-    if (m_map_thread.joinable())
-        m_map_thread.join();
-    // Mappings have no lease time: leave nothing behind on the router.
+    StopMapThread();
+    // Leave nothing behind on the router.
     if (const u16 port = m_mapped_port.exchange(0); port != 0)
         RemoveMapping(port);
     if (m_available.load())
@@ -119,33 +127,55 @@ void UPnPClient::DiscoverThread() {
     m_cv.notify_all();
 }
 
-void UPnPClient::AddMapping(u16 port) {
+bool UPnPClient::AddMapping(u16 port) {
     if (!m_p2p_features_enabled.load())
-        return;
+        return false;
 
     if (!m_available.load())
-        return;
+        return false;
 
     const std::string port_str = std::to_string(port);
-    const int ret =
-        UPNP_AddPortMapping(m_urls.controlURL, m_data.first.servicetype, port_str.c_str(),
-                            port_str.c_str(), m_lan_addr, "shadPS4", "UDP", nullptr, "0");
+    const auto add = [&](const char* lease) {
+        return UPNP_AddPortMapping(m_urls.controlURL, m_data.first.servicetype, port_str.c_str(),
+                                   port_str.c_str(), m_lan_addr, "shadPS4", "UDP", nullptr, lease);
+    };
+    bool expires = true;
+    int ret = add(kLeaseSeconds);
+    if (ret == kOnlyPermanentLeases) {
+        expires = false;
+        ret = add("0");
+    }
 
     if (ret == UPNPCOMMAND_SUCCESS) {
         m_external_port.store(port);
-        m_port_mapped.store(true);
-        LOG_INFO(Lib_Net, "UPNP: mapped UDP port {}", port);
+        if (!m_port_mapped.exchange(true)) {
+            LOG_INFO(Lib_Net, "UPNP: mapped UDP port {}{}", port,
+                     expires ? " (closes by itself within an hour if the emulator crashes)" : "");
+        }
     } else {
         // Store the requested port as best-guess even on failure so callers still get a value.
         m_external_port.store(port);
+        m_port_mapped.store(false);
         LOG_WARNING(Lib_Net, "UPNP: failed to map port {} ({})", port, strupnperror(ret));
     }
+    return expires;
+}
+
+void UPnPClient::StopMapThread() {
+    {
+        std::scoped_lock lock{m_stop_mutex};
+        m_map_stop = true;
+    }
+    m_stop_cv.notify_all();
+    if (m_map_thread.joinable())
+        m_map_thread.join();
+    std::scoped_lock lock{m_stop_mutex};
+    m_map_stop = false;
 }
 
 void UPnPClient::MapPortAsync(u16 port) {
     std::scoped_lock lock{m_map_mutex};
-    if (m_map_thread.joinable())
-        m_map_thread.join();
+    StopMapThread();
     m_map_thread = std::thread([this, port] {
         if (!WaitReady(10'000)) {
             LOG_INFO(Lib_Net, "UPNP: no IGD, UDP port {} is not forwarded", port);
@@ -154,14 +184,18 @@ void UPnPClient::MapPortAsync(u16 port) {
         const u16 previous = m_mapped_port.exchange(port);
         if (previous != 0 && previous != port)
             RemoveMapping(previous);
-        AddMapping(port);
+        while (AddMapping(port)) {
+            std::unique_lock stop_lock{m_stop_mutex};
+            if (m_stop_cv.wait_for(stop_lock, kRenewAfter, [this] { return m_map_stop; })) {
+                return;
+            }
+        }
     });
 }
 
 void UPnPClient::UnmapPort(u16 port) {
     std::scoped_lock lock{m_map_mutex};
-    if (m_map_thread.joinable())
-        m_map_thread.join();
+    StopMapThread();
     u16 expected = port;
     if (m_mapped_port.compare_exchange_strong(expected, 0))
         RemoveMapping(port);
@@ -174,6 +208,7 @@ void UPnPClient::RemoveMapping(u16 port) {
     const std::string port_str = std::to_string(port);
     UPNP_DeletePortMapping(m_urls.controlURL, m_data.first.servicetype, port_str.c_str(), "UDP",
                            nullptr);
+    m_port_mapped.store(false);
 
     LOG_INFO(Lib_Net, "UPNP: removed UDP port mapping {}", port);
 }
