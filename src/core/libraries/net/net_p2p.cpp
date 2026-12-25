@@ -359,8 +359,7 @@ void P2PRelayUpdate(const std::string& server) {
         });
     });
     P2P::Relay::SetServer(server);
-    P2P::Endpoint relay;
-    const auto packets = P2P::Relay::DueControlPackets(&relay);
+    const auto packets = P2P::Relay::DueControlPackets();
     if (packets.empty()) {
         return;
     }
@@ -369,7 +368,7 @@ void P2PRelayUpdate(const std::string& server) {
         return;
     }
     for (const auto& packet : packets) {
-        transport->SendRaw(packet, relay);
+        transport->SendRaw(packet.data, packet.to);
     }
 }
 

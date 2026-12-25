@@ -47,6 +47,11 @@ std::string Quoted(std::string_view name) {
 
 constexpr auto kBindInterval = std::chrono::seconds{2};
 constexpr auto kAckWarnAfter = std::chrono::seconds{6};
+constexpr auto kProbeInterval = std::chrono::milliseconds{250};
+constexpr auto kSlowProbeInterval = std::chrono::seconds{1};
+constexpr auto kSlowProbeAfter = std::chrono::seconds{30};
+constexpr auto kDirectLostAfter = std::chrono::milliseconds{1500};
+constexpr int kAnswersToGoDirect = 2;
 
 struct Session {
     Endpoint peer;
@@ -59,6 +64,15 @@ struct Session {
     Clock::time_point last_bind{};
     u64 relayed_out = 0;
     u64 relayed_in = 0;
+
+    std::optional<Endpoint> seen;   // the peer as the relay sees it
+    std::optional<Endpoint> heard;  // a known address of the peer that its probes came from
+    std::optional<Endpoint> direct; // where answered probes came from
+    bool direct_mode = false;       // was relayed, now direct again
+    int answers = 0;
+    Clock::time_point relayed_since{};
+    Clock::time_point last_probe{};
+    Clock::time_point last_answer{};
 };
 
 struct State {
@@ -116,6 +130,19 @@ void WriteHeader(u8* out, u8 type, u64 session) {
     for (int i = 0; i < 8; ++i) {
         out[8 + i] = static_cast<u8>(session >> (8 * i));
     }
+}
+
+bool KnownAddress(const Session& s, const Endpoint& e) {
+    return e == s.peer || (s.seen && e == *s.seen);
+}
+
+void GoRelayed(Session& s, Clock::time_point now) {
+    s.active = true;
+    s.direct_mode = false;
+    s.direct.reset();
+    s.answers = 0;
+    s.relayed_since = now;
+    s.last_bind = {};
 }
 
 u64 ReadSession(const u8* in) {
@@ -222,8 +249,7 @@ void Activate(u64 session, std::string_view reason) {
     if (!state.server || it == state.sessions.end() || it->second.active) {
         return;
     }
-    it->second.active = true;
-    it->second.last_bind = {}; // bind right away
+    GoRelayed(it->second, Clock::now());
     Log(LogLevel::Info, "Relay: switching peer " + Quoted(it->second.name) + " (" +
                             EndpointText(it->second.peer) +
                             ") to the relay: " + std::string(reason));
@@ -243,7 +269,7 @@ void Forget(u64 session) {
     if (it == state.sessions.end()) {
         return;
     }
-    if (it->second.active) {
+    if (it->second.active || it->second.direct_mode) {
         Log(LogLevel::Info, "Relay: done with peer " + Quoted(it->second.name) + " (relayed " +
                                 std::to_string(it->second.relayed_out) + " packets out, " +
                                 std::to_string(it->second.relayed_in) + " in)");
@@ -259,7 +285,17 @@ std::optional<Endpoint> Route(const Endpoint& to, std::span<const u8> packet,
         return std::nullopt;
     }
     for (auto& [session, s] : state.sessions) {
-        if (!s.active || !(s.peer == to)) {
+        if (!(s.peer == to)) {
+            continue;
+        }
+        if (s.direct_mode) {
+            if (*s.direct == s.peer) {
+                return std::nullopt;
+            }
+            wrapped->assign(packet.begin(), packet.end());
+            return s.direct;
+        }
+        if (!s.active) {
             continue;
         }
         wrapped->resize(kHeaderSize + packet.size());
@@ -271,12 +307,80 @@ std::optional<Endpoint> Route(const Endpoint& to, std::span<const u8> packet,
     return std::nullopt;
 }
 
+namespace {
+
+Inbound HandleDirect(State& state, std::span<const u8> packet, const Endpoint& from,
+                     std::vector<u8>* payload, Endpoint* peer) {
+    const bool ours = packet.size() >= kHeaderSize && std::memcmp(packet.data(), "GZRY", 4) == 0 &&
+                      packet[4] == 1;
+    if (!ours) {
+        for (auto& [_, s] : state.sessions) {
+            const bool alias =
+                (s.direct_mode && *s.direct == from) || (s.heard && *s.heard == from);
+            if (alias && !(from == s.peer)) {
+                payload->assign(packet.begin(), packet.end());
+                *peer = s.peer;
+                return Inbound::Data;
+            }
+        }
+        return Inbound::NotRelay;
+    }
+    const auto it = state.sessions.find(ReadSession(packet.data()));
+    if (it == state.sessions.end()) {
+        return Inbound::Consumed;
+    }
+    auto& s = it->second;
+    const auto now = Clock::now();
+    switch (packet[5]) {
+    case kTypeProbe: {
+        const bool known = KnownAddress(s, from);
+        if (known && !(from == s.peer)) {
+            s.heard = from;
+        }
+        payload->resize(kHeaderSize);
+        WriteHeader(payload->data(), kTypeProbeAnswer, it->first);
+        (*payload)[6] = known ? 1 : 0;
+        return Inbound::Reply;
+    }
+    case kTypeProbeAnswer:
+        if (packet[6] != 1 || !KnownAddress(s, from) || !(s.active || s.direct_mode)) {
+            return Inbound::Consumed;
+        }
+        if (!s.direct || !(*s.direct == from)) {
+            s.direct = from;
+            s.answers = 0;
+        }
+        ++s.answers;
+        s.last_answer = now;
+        if (s.active && s.answers >= kAnswersToGoDirect) {
+            s.active = false;
+            s.direct_mode = true;
+            if (!(from == s.peer)) {
+                s.heard = from;
+            }
+            Log(LogLevel::Info, "Relay: direct path to peer " + Quoted(s.name) + " works (" +
+                                    EndpointText(from) + "), leaving the relay");
+        }
+        return Inbound::Consumed;
+    default:
+        return Inbound::Consumed;
+    }
+}
+
+} // namespace
+
 Inbound HandleInbound(std::span<const u8> packet, const Endpoint& from, std::vector<u8>* payload,
                       Endpoint* peer) {
     auto& state = Instance();
     std::scoped_lock lock{state.mutex};
-    if (!state.server || !(from == *state.server) || packet.size() < kHeaderSize ||
-        std::memcmp(packet.data(), "GZRY", 4) != 0 || packet[4] != 1) {
+    if (!state.server) {
+        return Inbound::NotRelay;
+    }
+    if (!(from == *state.server)) {
+        return HandleDirect(state, packet, from, payload, peer);
+    }
+    if (packet.size() < kHeaderSize || std::memcmp(packet.data(), "GZRY", 4) != 0 ||
+        packet[4] != 1) {
         return Inbound::NotRelay;
     }
     const u64 session = ReadSession(packet.data());
@@ -285,6 +389,7 @@ Inbound HandleInbound(std::span<const u8> packet, const Endpoint& from, std::vec
         return Inbound::Consumed; // a session we already finished
     }
     auto& s = it->second;
+    const auto now = Clock::now();
     switch (packet[5]) {
     case kTypeBindAck:
         if (!s.acked || s.others != packet[6]) {
@@ -294,13 +399,29 @@ Inbound HandleInbound(std::span<const u8> packet, const Endpoint& from, std::vec
         }
         s.acked = true;
         s.others = packet[6];
+        if (packet[6] > 0 && packet.size() >= kHeaderSize + 6) {
+            Endpoint seen;
+            auto* in = reinterpret_cast<sockaddr_in*>(&seen.addr);
+            in->sin_family = AF_INET;
+            std::memcpy(&in->sin_addr, packet.data() + kHeaderSize, 4);
+            std::memcpy(&in->sin_port, packet.data() + kHeaderSize + 4, 2);
+            if (!s.seen || !(*s.seen == seen)) {
+                s.seen = seen;
+                Log(LogLevel::Info,
+                    "Relay: the relay sees peer " + Quoted(s.name) + " at " + EndpointText(seen));
+            }
+        }
         return Inbound::Consumed;
     case kTypeData:
         if (!s.active) {
-            // The other side switched to the relay; follow it so replies take the same path.
-            s.active = true;
-            Log(LogLevel::Info,
-                "Relay: peer " + Quoted(s.name) + " is talking through the relay; switching too");
+            if (s.direct_mode && now - s.last_answer < kDirectLostAfter) {
+                // The other side has not left the relay yet; take its packets either way.
+            } else {
+                // The other side switched to the relay; follow it so replies take the same path.
+                GoRelayed(s, now);
+                Log(LogLevel::Info, "Relay: peer " + Quoted(s.name) +
+                                        " is talking through the relay; switching too");
+            }
         }
         ++s.relayed_in;
         payload->assign(packet.begin() + kHeaderSize, packet.end());
@@ -311,15 +432,19 @@ Inbound HandleInbound(std::span<const u8> packet, const Endpoint& from, std::vec
     }
 }
 
-std::vector<std::vector<u8>> DueControlPackets(Endpoint* server) {
+std::vector<ControlPacket> DueControlPackets() {
     auto& state = Instance();
     std::scoped_lock lock{state.mutex};
-    std::vector<std::vector<u8>> out;
+    std::vector<ControlPacket> out;
     if (!state.server) {
         return out;
     }
-    *server = *state.server;
     const auto now = Clock::now();
+    const auto probe = [&](u64 session, const Endpoint& to) {
+        ControlPacket p{to, std::vector<u8>(kHeaderSize)};
+        WriteHeader(p.data.data(), kTypeProbe, session);
+        out.push_back(std::move(p));
+    };
     for (auto& [session, s] : state.sessions) {
         if (!s.acked && !s.warned_no_ack && now - s.registered >= kAckWarnAfter) {
             s.warned_no_ack = true;
@@ -327,12 +452,33 @@ std::vector<std::vector<u8>> DueControlPackets(Endpoint* server) {
                                        " yet. Is it running, and is UDP port " +
                                        std::to_string(state.server->Port()) + " open on it?");
         }
+        if (s.direct_mode && now - s.last_answer >= kDirectLostAfter) {
+            GoRelayed(s, now);
+            Log(LogLevel::Info, "Relay: direct path to peer " + Quoted(s.name) +
+                                    " stopped answering, back to the relay");
+        }
+        if (s.active || s.direct_mode) {
+            const auto interval = !s.direct_mode && now - s.relayed_since >= kSlowProbeAfter
+                                      ? kSlowProbeInterval
+                                      : kProbeInterval;
+            if (now - s.last_probe >= interval) {
+                s.last_probe = now;
+                if (s.direct_mode) {
+                    probe(session, *s.direct);
+                } else {
+                    probe(session, s.peer);
+                    if (s.seen && !(*s.seen == s.peer)) {
+                        probe(session, *s.seen);
+                    }
+                }
+            }
+        }
         if (now - s.last_bind < kBindInterval) {
             continue;
         }
         s.last_bind = now;
-        std::vector<u8> bind(kHeaderSize);
-        WriteHeader(bind.data(), kTypeBind, session);
+        ControlPacket bind{*state.server, std::vector<u8>(kHeaderSize)};
+        WriteHeader(bind.data.data(), kTypeBind, session);
         out.push_back(std::move(bind));
     }
     return out;
