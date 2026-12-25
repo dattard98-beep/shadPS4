@@ -17,6 +17,7 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "core/godzilla/local_versus.h"
 #include "core/godzilla/weather_menu.h"
 
 namespace Core::Godzilla::WeatherMenu {
@@ -56,6 +57,7 @@ constexpr u64 TextAlpha = 0xdc;
 
 constexpr u32 LastStockRow = 2;
 constexpr u32 FirstLine = 0x7a00;
+constexpr u32 FirstLocalLine = 0x7a20; // of LocalVersus::StatusText
 
 struct Entry {
     std::optional<Kind> kind;
@@ -148,7 +150,20 @@ u64 Text(u64 lines, u32 id) {
     return Guest<PS4_SYSV_ABI u64 (*)(u64, u32)>(FindText)(lines, id);
 }
 
-// Our line fades and moves with the menu's last stock row.
+// One of our lines fades and moves with the menu's last stock row, the others are not seen.
+void ShowOne(u64 lines, u64 stock, u32 first, u32 count, u32 seen) {
+    for (u32 i = 0; i < count; ++i) {
+        const u64 ours = Text(lines, first + i);
+        if (!ours) {
+            return;
+        }
+        Field<u16>(ours, 0x192) = Field<u16>(stock, 0x192);
+        Field<u32>(ours, 0x1b0) = Field<u32>(stock, 0x1b0);
+        Field<u32>(ours, 0x1b4) = Field<u32>(stock, 0x1b4);
+        Field<float>(ours, TextAlpha) = i == seen ? Field<float>(stock, TextAlpha) : 0.0f;
+    }
+}
+
 void ShowLine(u64 menu) {
     const u64 lines = Field<u64>(menu, MenuText);
     if (!lines ||
@@ -159,16 +174,9 @@ void ShowLine(u64 menu) {
     if (!stock) {
         return;
     }
-    for (u32 i = 0; i < Entries.size(); ++i) {
-        const u64 ours = Text(lines, FirstLine + i);
-        if (!ours) {
-            return;
-        }
-        Field<u16>(ours, 0x192) = Field<u16>(stock, 0x192);
-        Field<u32>(ours, 0x1b0) = Field<u32>(stock, 0x1b0);
-        Field<u32>(ours, 0x1b4) = Field<u32>(stock, 0x1b4);
-        Field<float>(ours, TextAlpha) = i == g_entry ? Field<float>(stock, TextAlpha) : 0.0f;
-    }
+    ShowOne(lines, stock, FirstLine, u32(Entries.size()), g_entry);
+    ShowOne(lines, stock, FirstLocalLine, u32(LocalVersus::StatusText.size()),
+            u32(LocalVersus::MenuOpen()));
 }
 
 // In place of the VS MODE menu's call that reads the controller.
@@ -235,13 +243,18 @@ PS4_SYSV_ABI u64 OnAddText(u64 lines, u32 id, u64 group, const char* text, const
     // screen, 30 apart.
     if (id == LastStockRow && u32(group) == 0 && text && position && position[0] == -1365.0f &&
         position[1] == 312.0f && RoomForRows(lines) && !Text(lines, FirstLine)) {
-        alignas(16) const float ours[4]{position[0], 207.0f, position[2], position[3]};
-        for (u32 n = 0; n < Entries.size(); ++n) {
-            add(lines, FirstLine + n, group, Entries[n].text, ours, r9, a, b, c, d, e, f, g, h, i,
-                j, k);
-            if (const u64 line = Text(lines, FirstLine + n)) {
+        const auto add_hidden = [&](u32 number, const char* words, float height) {
+            alignas(16) const float ours[4]{position[0], height, position[2], position[3]};
+            add(lines, number, group, words, ours, r9, a, b, c, d, e, f, g, h, i, j, k);
+            if (const u64 line = Text(lines, number)) {
                 Field<float>(line, TextAlpha) = 0.0f;
             }
+        };
+        for (u32 n = 0; n < Entries.size(); ++n) {
+            add_hidden(FirstLine + n, Entries[n].text, 207.0f);
+        }
+        for (u32 n = 0; n < LocalVersus::StatusText.size(); ++n) {
+            add_hidden(FirstLocalLine + n, LocalVersus::StatusText[n], 177.0f);
         }
     }
     return result;

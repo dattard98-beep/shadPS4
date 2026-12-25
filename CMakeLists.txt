@@ -889,6 +889,33 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/godzilla/exact_math.h
               src/core/godzilla/label_wait.cpp
               src/core/godzilla/label_wait.h
+              src/core/minustwo/compat.h
+              src/core/minustwo/fault_recover.cpp
+              src/core/minustwo/fault_recover.h
+              src/core/minustwo/mt_copy.cpp
+              src/core/minustwo/mt_copy.h
+              src/core/minustwo/mt_env.h
+              src/core/minustwo/mt_graphics.h
+              src/core/minustwo/mt_label_wait.cpp
+              src/core/minustwo/mt_label_wait.h
+              src/core/minustwo/mt_overlay.cpp
+              src/core/minustwo/mt_overlay.h
+              src/core/minustwo/mt_png.h
+              src/core/minustwo/mt_present_trace.cpp
+              src/core/minustwo/mt_present_trace.h
+              src/core/minustwo/mt_settings.cpp
+              src/core/minustwo/mt_settings.h
+              src/core/minustwo/mt_threads.h
+              src/core/minustwo/mt_toggles.h
+              src/core/minustwo/mt_vblank.cpp
+              src/core/minustwo/mt_vblank.h
+              src/core/minustwo/mt_watchdog.cpp
+              src/core/minustwo/mt_watchdog.h
+              src/core/minustwo/mt_write_log.cpp
+              src/core/minustwo/mt_write_log.h
+              src/core/minustwo/vk_ffx_dispatch.cpp
+              src/core/godzilla/local_versus.cpp
+              src/core/godzilla/local_versus.h
               src/core/godzilla/mirror_patch.cpp
               src/core/godzilla/mirror_patch.h
               src/core/godzilla/settings_rows.cpp
