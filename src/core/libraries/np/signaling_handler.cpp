@@ -65,7 +65,7 @@ u64 RelaySessionLocked(const NpSignaling::PeerTransport& t) {
 }
 
 // After this long without a working direct path, both sides move the peer to the relay.
-constexpr s64 kRelayAfterUs = 5'000'000;
+constexpr s64 kRelayAfterUs = 2'500'000;
 
 // One line per connection attempt, so a single log shows what happened with each opponent.
 void LogTransportSummaryLocked(const NpSignaling::PeerTransport& t, const char* result) {
@@ -1444,9 +1444,9 @@ void StepPendingConnections() {
                 if (transport.first_send_us != 0 &&
                     now - transport.first_send_us >= kRelayAfterUs) {
                     Net::P2PRelayActivate(session,
-                                          fmt::format("no direct connection after {} s ({} packets "
-                                                      "sent, {} received)",
-                                                      kRelayAfterUs / 1'000'000,
+                                          fmt::format("no direct connection after {:.1f} s ({} "
+                                                      "packets sent, {} received)",
+                                                      kRelayAfterUs / 1'000'000.0,
                                                       transport.tx_packets, transport.rx_packets));
                 }
             }
