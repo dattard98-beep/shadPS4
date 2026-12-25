@@ -18,6 +18,7 @@
 #include <fmt/format.h>
 #include "common/logging/log.h"
 #include "common/singleton.h"
+#include "common/thread.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/net/net.h"
 #include "core/libraries/net/net_p2p.h"
@@ -1504,7 +1505,7 @@ void ThreadMain() {
             }
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        Common::AccurateSleep(std::chrono::milliseconds(5), nullptr, false);
     }
     LOG_DEBUG(Lib_NpSignaling, "Signaling runtime thread stopped");
 }
