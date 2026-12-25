@@ -412,6 +412,7 @@ struct Rooms {
     struct Request {
         u32 number, id;
         u16 event;
+        u64 asked;
         void *callback, *arg;
         u64 room;
         GSetMember set;
@@ -1208,7 +1209,17 @@ struct Rooms {
             m.open = m.told = 0;
         }
     }
+    static constexpr u64 RequestTime =
+        20000000; // the server has to answer in; the game asks for the same
     void Tick(u64 now) {
+        for (Request& w : waiting) {
+            if (!w.event)
+                continue;
+            if (!w.asked)
+                w.asked = now;
+            else if (now - w.asked >= RequestTime)
+                Answer(w, s32(0x80550c1c), nullptr, 0);
+        }
         for (Member& m : member) // the server did not know the address yet
             if (m.used && m.id != me && !(m.addr && m.port) && now - m.asked >= 1000000) {
                 m.asked = now;
