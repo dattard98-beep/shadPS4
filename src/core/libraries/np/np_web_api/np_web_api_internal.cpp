@@ -776,6 +776,21 @@ s32 sendRequest(s64 requestId, s32 partIndex, const void* pData, u64 dataSize, s
         return ORBIS_NP_WEBAPI_ERROR_NOT_SIGNED_IN;
     }
 
+    if (EmulatorSettings.IsLocalVersus()) {
+        LOG_INFO(Lib_NpWebApi, "Local Versus: '{}' is answered here", request->userPath);
+        request->local_answer = request->userApiGroup == "userProfile"
+                                    ? R"({"blockList":[],"size":0,"start":0,"totalResults":0})"
+                                    : "{}";
+        request->local_read = 0;
+        if (pRespInfoOption != nullptr) {
+            pRespInfoOption->httpStatus = 200;
+        }
+        releaseRequest(request);
+        releaseUserContext(user_context);
+        releaseContext(context);
+        return ORBIS_OK;
+    }
+
     if (request->http_request_id == 0) {
         std::string base_url = EmulatorSettings.GetShadNetWebApiServer();
         // sceHttpCreateConnectionWithURL expects a template id, not the raw libhttp
@@ -1914,6 +1929,16 @@ s32 PS4_SYSV_ABI getHttpStatusCodeInternal(s64 requestId, s32* out_status_code) 
         return ORBIS_NP_WEBAPI_ERROR_REQUEST_NOT_FOUND;
     }
 
+    if (request->local_answer) {
+        if (out_status_code != nullptr) {
+            *out_status_code = 200;
+        }
+        releaseRequest(request);
+        releaseUserContext(user_context);
+        releaseContext(context);
+        return ORBIS_OK;
+    }
+
     // Query HTTP layer
     {
         int32_t httpReqId = getHttpRequestIdFromRequest(request);
@@ -1995,6 +2020,18 @@ s32 PS4_SYSV_ABI readDataInternal(s64 requestId, void* pData, u64 size) {
         releaseUserContext(user_context);
         releaseContext(context);
         return ORBIS_NP_WEBAPI_ERROR_REQUEST_NOT_FOUND;
+    }
+
+    if (request->local_answer) {
+        const std::string_view left =
+            std::string_view{*request->local_answer}.substr(request->local_read);
+        const size_t bytes = std::min<size_t>(left.size(), size);
+        std::memcpy(pData, left.data(), bytes);
+        request->local_read += bytes;
+        releaseRequest(request);
+        releaseUserContext(user_context);
+        releaseContext(context);
+        return static_cast<s32>(bytes);
     }
 
     setRequestEndTime(request);

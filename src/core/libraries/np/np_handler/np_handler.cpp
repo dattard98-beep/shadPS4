@@ -10,6 +10,8 @@
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
+#include "core/godzilla/local/hall_server.h"
+#include "core/godzilla/local_versus.h"
 #include "core/libraries/net/net_p2p.h"
 #include "core/libraries/net/net_upnp.h"
 #include "core/libraries/np/np_error.h"
@@ -106,6 +108,9 @@ bool NpHandler::ConnectUserById(s32 user_id) {
     const User* u = UserManagement.GetUserByID(user_id);
     if (!u)
         return false;
+    if (EmulatorSettings.IsLocalVersus()) {
+        return ConnectToHomeServer(*u);
+    }
     if (!u->shadnet_enabled) {
         LOG_DEBUG(NpHandler, "user_id={} ('{}') shadNet disabled,skipping", u->user_id,
                   u->user_name);
@@ -120,6 +125,58 @@ bool NpHandler::ConnectUserById(s32 user_id) {
     const auto [host, port] = ParseServerAddress();
     return ConnectUser(u->user_id, host, port, u->shadnet_npid, u->shadnet_password,
                        u->shadnet_token);
+}
+
+bool NpHandler::ConnectToHomeServer(const User& user) {
+    const auto host = Core::Godzilla::LocalVersus::Server();
+    if (!host) {
+        return false;
+    }
+    std::string name = user.shadnet_npid.empty() ? user.user_name : user.shadnet_npid;
+    std::erase_if(name, [](char c) { return c <= 0x20 || c >= 0x7f; });
+    if (name.empty()) {
+        name = "PC";
+    }
+    if (const u32 taken = Core::Godzilla::LocalVersus::NameSuffix()) {
+        name = fmt::format("{}-{}", name.substr(0, 14), 1 + taken % 9); // two of the same name
+    } else {
+        name.resize(std::min<size_t>(name.size(), 16));
+    }
+    return ConnectUser(user.user_id, *host, Core::Godzilla::LocalVersus::HallPort, name, "-", "");
+}
+
+void NpHandler::SwitchServer() {
+    std::vector<s32> connected;
+    {
+        std::lock_guard lock(m_mutex_clients);
+        m_reconnect.clear();
+        for (const auto& [id, client] : m_clients) {
+            connected.push_back(id);
+        }
+    }
+    for (const s32 id : connected) {
+        DisconnectUser(id);
+    }
+    bool any = false;
+    for (const User* user : UserManagement.GetLoggedInUsers()) {
+        any |= user != nullptr && ConnectUserById(user->user_id);
+        if (any && EmulatorSettings.IsLocalVersus()) {
+            break; // the game plays with one
+        }
+    }
+    if (any) {
+        StartWorker();
+    }
+}
+
+bool NpHandler::IsMatching2InUse() {
+    auto& contexts = GetMatching2ContextManager();
+    for (u32 id = 1; id <= NpMatching2::ContextManager::kMaxContexts; ++id) {
+        if (contexts.Get(static_cast<NpMatching2::OrbisNpMatching2ContextId>(id))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void NpHandler::StartWorker() {
@@ -320,7 +377,10 @@ bool NpHandler::ConnectUser(s32 user_id, const std::string& host, u16 port, cons
                   static_cast<int>(auth_state));
         handle_protocol_mismatch(auth_state);
         client->Stop();
-        if (auth_state == ShadNet::ShadNetState::FailureAlreadyIn) {
+        if (auth_state == ShadNet::ShadNetState::FailureAlreadyIn &&
+            EmulatorSettings.IsLocalVersus()) {
+            Core::Godzilla::LocalVersus::NameTaken();
+        } else if (auth_state == ShadNet::ShadNetState::FailureAlreadyIn) {
             // The server still holds an earlier session for this account, usually left by an
             // emulator that crashed or was killed. It goes away once the server notices, so keep
             // retrying in the background instead of staying offline for the whole run.
@@ -333,7 +393,8 @@ bool NpHandler::ConnectUser(s32 user_id, const std::string& host, u16 port, cons
              client->GetUserId());
 
     Net::UPnPClient::Instance().SetP2PFeaturesEnabled(client->IsMatching2Enabled());
-    if (client->IsMatching2Enabled() && EmulatorSettings.IsUPnPEnabled()) {
+    if (client->IsMatching2Enabled() && EmulatorSettings.IsUPnPEnabled() &&
+        !EmulatorSettings.IsLocalVersus()) {
         Net::UPnPClient::Instance().Start();
     }
 
@@ -515,8 +576,8 @@ void NpHandler::RetryWhenPreviousSessionEnds(s32 user_id, const std::string& npi
 }
 
 void NpHandler::MarkForReconnect(s32 user_id) {
-    if (!EmulatorSettings.IsShadNetEnabled())
-        return; // offline mode: nothing to reconnect to
+    if (!EmulatorSettings.IsShadNetEnabled() || EmulatorSettings.IsLocalVersus())
+        return; // offline mode: nothing to reconnect to; Local Versus sees to it itself
     constexpr auto kInitialBackoff = std::chrono::milliseconds(2000);
     std::lock_guard lock(m_mutex_clients);
     auto& st = m_reconnect[user_id];

@@ -63,7 +63,8 @@ u64 RelaySessionLocked(const NpSignaling::PeerTransport& t) {
 }
 
 bool HidingIp() {
-    return NpMatching2::OpenHostMatchingActive() && EmulatorSettings.IsHideIp();
+    return NpMatching2::OpenHostMatchingActive() && EmulatorSettings.IsHideIp() &&
+           !EmulatorSettings.IsLocalVersus();
 }
 
 // With "Hide my IP" on a peer has to be on the relay before the first packet to it.
@@ -1501,7 +1502,10 @@ void ThreadMain() {
         const auto now = std::chrono::steady_clock::now();
         if (now - last_relay_update >= std::chrono::milliseconds(50)) {
             last_relay_update = now;
-            Net::P2PRelayUpdate(EmulatorSettings.GetRelayServer(), HidingIp());
+            Net::P2PRelayUpdate(EmulatorSettings.IsLocalVersus()
+                                    ? std::string{}
+                                    : EmulatorSettings.GetRelayServer(),
+                                HidingIp());
         }
         DrainControlPackets();
         DrainSignalingPackets();

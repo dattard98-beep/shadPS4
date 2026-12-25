@@ -48,6 +48,7 @@ constexpr u32 RightButton = 0x20;
 constexpr u32 LeftButton = 0x80;
 constexpr u32 TriangleButton = 0x1000;
 constexpr u32 SquareButton = 0x8000;
+constexpr u32 L1Button = 0x400;
 // The screens of a battle are one menu too; its pause is this phase, and this state its list.
 constexpr u16 PhasePause = 6;
 constexpr u16 PauseChoosing = 1;
@@ -184,6 +185,9 @@ PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
     reinterpret_cast<PS4_SYSV_ABI void (*)(u64)>(g_next_input)(menu);
     if (Field<u16>(menu, MenuPhase) == PhaseOpen && Field<u16>(menu, MenuState) == VsMenuChoosing) {
         Turn(Field<u32>(menu, MenuRepeat));
+        if (Field<u32>(menu, MenuPressed) & L1Button) {
+            LocalVersus::Toggle();
+        }
     }
     ShowLine(menu);
 }
