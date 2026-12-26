@@ -58,7 +58,7 @@ void SendHello(Hello& h) {
     std::ranges::copy(kHelloMagic, p.begin() + 5);
     p[9] = 1;
     p[10] = kPlatformEmulator;
-    p[11] = kFlagOpenRudp;
+    p[11] = kFlagOpenRudp | (EmulatorSettings.IsModSync() ? kFlagWholeFiles : 0);
     p[12] = h.heard ? 1 : 0;
     Net::P2PModSyncSendTo(p.data(), static_cast<u32>(p.size()), h.addr, h.port);
     h.sent = std::chrono::steady_clock::now();
@@ -113,7 +113,11 @@ bool OnHello(u32 addr, u16 port, const u8* data, size_t len) {
             SendHello(h);
         }
         if (first && h.platform == kPlatformPs4) {
-            ModSync::Instance().NoMods(member_id);
+            if ((h.flags & kFlagWholeFiles) != 0) {
+                ModSync::Instance().WholeFiles(member_id);
+            } else {
+                ModSync::Instance().NoMods(member_id);
+            }
         }
         break;
     }
@@ -234,7 +238,7 @@ void Tick() {
     }
     auto& manager = ModSync::Instance();
     std::array<u8, 2048> buf;
-    for (int i = 0; i < 512; ++i) {
+    for (int i = 0; i < 2048; ++i) {
         u32 addr = 0;
         u16 port = 0;
         const int n =

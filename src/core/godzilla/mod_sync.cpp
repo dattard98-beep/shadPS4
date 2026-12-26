@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,9 @@ namespace fs = std::filesystem;
 namespace Proto = Libraries::Rudp::Proto;
 
 namespace {
+
+// The PS4 patch uses the same file.
+#include "core/godzilla/local/share.h"
 
 using Clock = std::chrono::steady_clock;
 
@@ -342,7 +346,29 @@ struct Peer {
     std::deque<std::pair<u8, std::string>> requested;
     std::optional<Outgoing> sending;
     bool done_pending = false;
+    // A PS4: his number in Share, or -1.
+    int whole = -1;
 };
+
+FileMark MarkOf(const std::vector<u8>& data) {
+    FileHash h;
+    h.Begin();
+    h.Add(data.data(), static_cast<u32>(data.size()));
+    return h.End();
+}
+
+std::vector<u8> ReadWhole(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// Share sends through here, with the manager's lock.
+std::function<void(u32 peer, const u8* data, u32 bytes)> g_share_send;
+void ShareSend(u32 peer, const u8* data, u32 bytes) {
+    if (g_share_send) {
+        g_share_send(peer, data, bytes);
+    }
+}
 
 } // namespace
 
@@ -364,6 +390,16 @@ struct Manager::Impl {
     std::map<u16, Peer> peers;
     std::map<u8, u32> opens;
     std::map<fs::path, PacArchive> archives;
+    // With players on a PS4. Its memory is only there while one is in the room.
+    struct Whole {
+        Share share{};
+        std::vector<u8> room = std::vector<u8>(size_t{Share::Ring} * Share::Chunk);
+        std::vector<u8> mine;     // our monster's file
+        std::vector<u8> incoming; // the one download
+        std::array<u16, Share::Peers> member{};
+        std::array<bool, Share::Peers> used{};
+    };
+    std::unique_ptr<Whole> whole;
 
     void Log(LogLevel level, const std::string& text) {
         if (hooks.log) {
@@ -905,6 +941,174 @@ struct Manager::Impl {
                 "': their model and textures get their own names so both versions show");
     }
 
+    // ---- whole files, with a PS4
+
+    fs::path WholeMarkPath(const FileMark& m) const {
+        char name[64];
+        std::snprintf(name, sizeof(name), "ps4_%016llx%016llx.pac",
+                      static_cast<unsigned long long>(m.hash[0]),
+                      static_cast<unsigned long long>(m.hash[1]));
+        return cache_dir / "whole" / name;
+    }
+
+    Peer* WholePeer(u32 i) {
+        if (!whole || i >= Share::Peers || !whole->used[i]) {
+            return nullptr;
+        }
+        const auto it = peers.find(whole->member[i]);
+        return it == peers.end() ? nullptr : &it->second;
+    }
+
+    void EndWhole(Peer& p) {
+        if (whole && p.whole >= 0) {
+            whole->share.Part(static_cast<u32>(p.whole));
+            whole->used[p.whole] = false;
+        }
+        p.whole = -1;
+    }
+
+    void TickWhole() {
+        if (!whole) {
+            return;
+        }
+        Share& s = whole->share;
+        const u64 now = static_cast<u64>(NowMs()) * 1000;
+        if (std::ranges::none_of(whole->used, [](bool u) { return u; })) {
+            whole.reset();
+            return;
+        }
+        // our own
+        if (my_monster != 0) {
+            char letter = SkinSelect::Letter(my_monster);
+            std::error_code ec;
+            if (!fs::exists(LocalPath(CharFileName(my_monster, letter)), ec)) {
+                letter = 'a';
+            }
+            if (s.monster != my_monster || s.letter != static_cast<u8>(letter)) {
+                my_char_file = CharFileName(my_monster, letter);
+                whole->mine = ReadWhole(LocalPath(my_char_file));
+                s.SetMine(my_monster, static_cast<u8>(letter),
+                          whole->mine.empty() ? FileMark{} : MarkOf(whole->mine),
+                          whole->mine.empty());
+                Log(LogLevel::Info, "offering " + my_char_file + " (" + Mb(whole->mine.size()) +
+                                        ") to the PS4 in this room");
+            }
+        }
+        // is his the same as one that we have?
+        while (true) {
+            const s32 i = s.NextLookup();
+            if (i < 0) {
+                break;
+            }
+            const auto t = s.them[i];
+            char found = 0;
+            std::error_code ec;
+            for (char c = 'a'; c <= 'y' && found == 0 && t.monster != 0; ++c) {
+                const auto path = LocalPath(CharFileName(t.monster, c));
+                if (fs::file_size(path, ec) == t.mark.size && !ec &&
+                    MarkOf(ReadWhole(path)) == t.mark) {
+                    found = c;
+                }
+            }
+            if (found == 0 && fs::file_size(WholeMarkPath(t.mark), ec) == t.mark.size && !ec &&
+                MarkOf(ReadWhole(WholeMarkPath(t.mark))) == t.mark) {
+                found = '*'; // from a match before
+            }
+            s.Looked(static_cast<u32>(i), t.mark, found, false);
+            if (const Peer* p = WholePeer(static_cast<u32>(i)); p && found == 0) {
+                Log(LogLevel::Info, "'" + p->info.name + "' (" + MonsterName(t.monster) +
+                                        "): downloading " + Mb(t.mark.size) + " from his PS4");
+            }
+        }
+        // his, piece by piece
+        if (s.Begin(now)) {
+            whole->incoming.clear();
+        }
+        u32 bytes = 0;
+        while (const u8* data = s.NextWrite(&bytes)) {
+            const u32 from = static_cast<u32>(s.from);
+            const FileMark mark = s.them[from].mark;
+            const u64 began = s.began;
+            whole->incoming.insert(whole->incoming.end(), data, data + bytes);
+            const auto result = s.Written(true, now);
+            if (result == Share::More) {
+                continue;
+            }
+            Log(result == Share::Done ? LogLevel::Info : LogLevel::Warning,
+                std::string{result == Share::Done ? "got " : "damaged: "} + Mb(mark.size) + " in " +
+                    std::to_string((now - began) / 1000) + " ms");
+            if (result == Share::Done && !StoreFile(WholeMarkPath(mark), whole->incoming)) {
+                s.them[from].state = Share::Failed;
+            }
+            whole->incoming = {};
+            break;
+        }
+        // what he asks for
+        Share::Ask ask;
+        for (int n = 0; n < 16 && s.NextAsk(&ask); ++n) {
+            const u32 size = Share::BytesOf(s.mine.size, ask.chunk);
+            const u64 at = u64{ask.chunk} * Share::Chunk;
+            if (size != 0 && at + size <= whole->mine.size()) {
+                Share::SendBlocks(ask.peer, s.mine, ask.chunk, ask.mask, whole->mine.data() + at,
+                                  size);
+            }
+        }
+        s.Tick(now);
+        for (u32 i = 0; i < Share::Peers; ++i) {
+            if (Peer* p = WholePeer(i)) {
+                FollowWhole(*p, s.them[i], now);
+            }
+        }
+    }
+
+    void FollowWhole(Peer& p, const Share::Them& t, u64 now) {
+        const std::string mark =
+            DigestHex(Sha256(reinterpret_cast<const u8*>(&t.mark), sizeof(t.mark)));
+        if (p.ready && (t.state != Share::Have || p.manifest->files[0].entries[0].name != mark)) {
+            p.ready = false; // he picked another one
+            p.manifest.reset();
+            p.patched_char.reset();
+            p.load_char.reset();
+            p.mirror_char.reset();
+        }
+        if (p.ready || p.gave_up) {
+            return;
+        }
+        if (t.state == Share::Failed ||
+            (t.state == Share::Waiting &&
+             now - t.since > (t.heard ? Share::Hashing : 12 * Share::Second))) {
+            p.gave_up = true;
+            Log(LogLevel::Warning,
+                "no monster file from '" + p.info.name + "'; using ours for him");
+            return;
+        }
+        if (t.state != Share::Have || t.monster == 0) {
+            return;
+        }
+        // As if he had sent a manifest: the rest is as with an emulator.
+        Manifest m;
+        m.monster = t.monster;
+        m.letter = t.letter >= 'a' && t.letter <= 'y' ? static_cast<char>(t.letter) : 'a';
+        const bool local = t.local != 0 && t.local != '*';
+        ManifestFile f{kCharFile, CharFileName(t.monster, local ? t.local : m.letter), {}};
+        f.entries.push_back({mark, t.mark.size, 0, {}});
+        m.files.push_back(std::move(f));
+        if (!local) {
+            const auto path = WholeMarkPath(t.mark);
+            if (!PacArchive::Open(path)) {
+                std::error_code ec;
+                fs::remove(path, ec);
+                p.gave_up = true;
+                Log(LogLevel::Warning, "the file from '" + p.info.name + "' is no monster file");
+                return;
+            }
+            p.patched_char = path;
+        }
+        p.manifest = std::move(m);
+        p.sent_request = true;
+        MaybeFinish(p);
+    }
+
     std::optional<fs::path> GamePatchFor(const std::string& lang) {
         std::map<std::string, PacBlob> rep;
         Writer key;
@@ -991,6 +1195,7 @@ void Manager::SetRoom(u32 room_id, u16 my_member_id, u8 my_monster,
             d.StopPeer(p);
         }
         d.peers.clear();
+        d.whole.reset();
         d.opens.clear();
         d.room_id = room_id;
         d.room_since = NowMs();
@@ -1015,13 +1220,14 @@ void Manager::SetRoom(u32 room_id, u16 my_member_id, u8 my_monster,
                 d.Log(LogLevel::Info, "'" + info.name + "' picked " + MonsterName(info.monster));
             }
         }
-        if (info.connected && !was_connected && p.ctx < 0 && !p.gave_up) {
+        if (info.connected && !was_connected && p.ctx < 0 && p.whole < 0 && !p.gave_up) {
             d.StartPeer(p);
         }
     }
     for (auto it = d.peers.begin(); it != d.peers.end();) {
         if (!present.contains(it->first)) {
             d.StopPeer(it->second);
+            d.EndWhole(it->second);
             it = d.peers.erase(it);
         } else {
             ++it;
@@ -1038,6 +1244,7 @@ void Manager::ClearRoom() {
     }
     d.FlushEngine();
     d.peers.clear();
+    d.whole.reset();
     d.opens.clear();
     MirrorPatch::Reset();
     d.room_id = 0;
@@ -1047,6 +1254,40 @@ void Manager::OnMatchStart() {
     std::scoped_lock lock{impl_->mutex};
     impl_->opens.clear();
     MirrorPatch::Reset();
+}
+
+void Manager::WholeFiles(u16 member_id) {
+    auto& d = *impl_;
+    std::scoped_lock lock{d.mutex};
+    const auto it = d.peers.find(member_id);
+    if (!d.enabled || it == d.peers.end() || it->second.whole >= 0) {
+        return;
+    }
+    Peer& p = it->second;
+    if (!d.whole) {
+        d.whole = std::make_unique<Impl::Whole>();
+        d.whole->share.from = -1;
+        d.whole->share.platform = 1;
+        d.whole->share.room = d.whole->room.data();
+        g_share_send = [&d](u32 peer, const u8* data, u32 bytes) {
+            if (const Peer* to = d.WholePeer(peer); to && to->info.connected && d.hooks.send) {
+                d.hooks.send(to->info.addr, to->info.port, data, bytes);
+            }
+        };
+    }
+    for (u32 i = 0; i < Share::Peers; ++i) {
+        if (d.whole->used[i]) {
+            continue;
+        }
+        d.StopPeer(p); // the channel for emulators
+        p.gave_up = false;
+        p.whole = static_cast<int>(i);
+        d.whole->used[i] = true;
+        d.whole->member[i] = member_id;
+        d.whole->share.Meet(i, static_cast<u64>(NowMs()) * 1000);
+        d.Log(LogLevel::Info, "'" + p.info.name + "' shares files from his PS4");
+        break;
+    }
 }
 
 void Manager::NoMods(u16 member_id) {
@@ -1066,6 +1307,16 @@ void Manager::OnPacket(u32 addr, u16 port, const u8* data, size_t len) {
     if (len < 5 || d.room_id == 0) {
         return;
     }
+    if (Share::IsOurs(data, static_cast<u32>(len))) {
+        for (u32 i = 0; i < Share::Peers; ++i) {
+            if (const Peer* p = d.WholePeer(i); p && p->info.addr == addr && p->info.port == port) {
+                d.whole->share.OnPacket(i, data, static_cast<u32>(len),
+                                        static_cast<u64>(NowMs()) * 1000);
+                break;
+            }
+        }
+        return;
+    }
     d.engine.OnPacket(kSocket, Proto::PeerKey{addr, port, kVport}, data + 5, len - 5, NowMs());
     d.FlushEngine();
 }
@@ -1079,6 +1330,7 @@ void Manager::Tick() {
     const Proto::Millis now = NowMs();
     d.engine.Tick(now);
     d.FlushEngine();
+    d.TickWhole();
     for (auto& [id, p] : d.peers) {
         if (p.ctx < 0 || p.gave_up) {
             continue;
