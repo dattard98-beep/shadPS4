@@ -20,6 +20,8 @@ namespace Libraries::Np::GodzillaMods {
 constexpr u8 kPlatformEmulator = 1;
 constexpr u8 kPlatformPs4 = 4;
 constexpr u8 kFlagOpenRudp = 1;
+// Shares monster files with a PS4 the way of core/godzilla/local/share.h.
+constexpr u8 kFlagWholeFiles = 2;
 // True when everybody else in the room said that he understands the packets of our own sceRudp.
 bool EverybodySpeaksOpenRudp();
 

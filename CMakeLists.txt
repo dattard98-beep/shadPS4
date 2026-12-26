@@ -921,6 +921,7 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/godzilla/local/hall_server.cpp
               src/core/godzilla/local/hall_server.h
               src/core/godzilla/local/rooms.h
+              src/core/godzilla/local/share.h
               src/core/godzilla/local_versus.cpp
               src/core/godzilla/local_versus.h
               src/core/godzilla/mirror_patch.cpp

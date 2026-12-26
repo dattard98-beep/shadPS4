@@ -60,6 +60,8 @@ public:
     // The match is loading: start counting monster file opens again.
     void OnMatchStart();
 
+    // This player is on a PS4 and shares whole files the way of local/share.h.
+    void WholeFiles(u16 member_id);
     // This player cannot share files (he plays on a PS4): do not wait for his.
     void NoMods(u16 member_id);
 
