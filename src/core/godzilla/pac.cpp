@@ -398,7 +398,7 @@ size_t ReplaceAll(std::vector<u8>* data, const std::string& from, const std::str
     }
 }
 
-// Finds "chr/chNN/<name>" in `data` and, when `to` is given, rewrites <name> (same length).
+// Finds "chr/chNN/<name>" ("chr/plNN/" for Anguirus, Rodan and Battra) in `data` and, when `to` is given, rewrites <name> (same length).
 // Returns how many it found.
 size_t ChrPaths(std::vector<u8>* data, const std::string& name, const std::string* to) {
     const std::string needle = "/" + name;
@@ -411,8 +411,10 @@ size_t ChrPaths(std::vector<u8>* data, const std::string& name, const std::strin
         }
         const size_t pos = static_cast<size_t>(it - data->begin());
         const auto& d = *data;
-        if (pos >= 8 && std::memcmp(&d[pos - 8], "chr/ch", 6) == 0 && std::isdigit(d[pos - 2]) &&
-            std::isdigit(d[pos - 1])) {
+        if (pos >= 8 &&
+            (std::memcmp(&d[pos - 8], "chr/ch", 6) == 0 ||
+             std::memcmp(&d[pos - 8], "chr/pl", 6) == 0) &&
+            std::isdigit(d[pos - 2]) && std::isdigit(d[pos - 1])) {
             if (to) {
                 std::copy(to->begin(), to->end(), it + 1);
             }
