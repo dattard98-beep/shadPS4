@@ -30,5 +30,7 @@ void StartMatching2(NpMatching2::ContextObject& ctx);
 void StopMatching2(NpMatching2::ContextObject& ctx, s32 error_code);
 void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching2RoomId room_id,
                    s32 error_code);
+// One member's connection (PeerInfo::conn_id), when he has left. Without the matching2 cache lock.
+void StopMatching2Peer(s32 conn_id, s32 error_code);
 
 } // namespace Libraries::Np::SignalingHandler
