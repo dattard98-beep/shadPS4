@@ -300,7 +300,26 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     // main camera (shadow passes bind the same layout with the light's camera).
     gbuffer_draw = camera_motion->Enabled() && std::popcount(key.mrt_mask) >= 5 && db_desc.first;
     if (gbuffer_draw) {
+        gbuffer_seen = true;
         camera_motion->OnGBufferPass(db_desc.first);
+    }
+    // Godzilla is a forward renderer: its scene is one 8-bit color target with a depth buffer of
+    // the same size.
+    godzilla_scene_draw = false;
+    if (!gbuffer_seen && upscaler->Enabled() && camera_motion->Enabled() && db_desc.first &&
+        cb_descs[0].first &&
+        (key.mrt_mask & ~(key.motion_vectors << Shader::MotionVectors::Output)) == 1) {
+        const auto& color = texture_cache.GetImage(cb_descs[0].first);
+        const auto& depth = texture_cache.GetImage(db_desc.first);
+        if (color.info.pixel_format == vk::Format::eR8G8B8A8Unorm &&
+            depth.info.pixel_format == vk::Format::eD32Sfloat && color.info.num_samples == 1 &&
+            depth.info.num_samples == 1 && color.info.size.width >= 1280 &&
+            color.info.size.width == depth.info.size.width &&
+            color.info.size.height == depth.info.size.height) {
+            godzilla_scene_draw = true;
+            camera_motion->OnGBufferPass(db_desc.first);
+            upscaler->OnGodzillaScene(cb_descs[0].first);
+        }
     }
     if (upscaler->Enabled() && cb_descs[0].first) {
         upscaler->OnColorTarget(cb_descs[0].first);
@@ -1011,6 +1030,17 @@ void Rasterizer::DiagPassBoundary(bool force) {
     diag_addresses = force ? std::array<VAddr, 8>{} : addresses;
 }
 
+void Rasterizer::NoteGodzillaConstants(VAddr address) {
+    if (!memory->IsValidGpuMapping(address, 0)) {
+        return;
+    }
+    const auto& vp = Regs().viewports[0];
+    const auto& control = Regs().viewport_control;
+    camera_motion->OnGodzillaConstants(reinterpret_cast<const float*>(address),
+                                       control.zscale_enable ? vp.zscale : 1.0f,
+                                       control.zoffset_enable ? vp.zoffset : 0.0f);
+}
+
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
     if (DrawPipe::OnStageB()) {
@@ -1053,6 +1083,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         upscaler->OnDraw(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
                          cb_descs[0].first, db_desc.first,
                          UiComposition::NativeViewport(viewport.xscale * 2, viewport.yscale * 2));
+    }
+    if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+        ps && upscaler->Enabled()) {
+        upscaler->OnGodzillaPass(ps->pgm_hash);
     }
     const PreparedDraw* draw_prepared = bind_prepared;
     // minustwo: vertex and index buffers are resolved while the helper binds textures (their
@@ -1175,6 +1209,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     draw_jitter = {};
     if (upscaler->Enabled() && db_desc.first && db_desc.first == camera_motion->Depth() &&
         (regs.num_indices > 6 || regs.num_instances.NumInstances() > 1)) {
+        draw_jitter = upscaler->Jitter();
+    } else if (upscaler->GodzillaScene(cb_descs[0].first)) {
+        // Its effects are drawn without the depth buffer. (The shift is under half a pixel: even a
+        // full-screen pass still covers every pixel's center.)
         draw_jitter = upscaler->Jitter();
     }
     UpdateDynamicState(pipeline, is_indexed);
@@ -1382,6 +1420,7 @@ void Rasterizer::DispatchDirect() {
 void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     FrameCapture::Poll();
     gbuffer_draw = false;
+    godzilla_scene_draw = false;
 
     scheduler.PopPendingOperations();
     DiagPassBoundary(true);
@@ -2202,6 +2241,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 if (ring->size == 864 && gbuffer_draw &&
                     memory->IsValidGpuMapping(ring->address, 0)) {
                     camera_motion->OnConstants(reinterpret_cast<const float*>(ring->address));
+                } else if (ring->size == Motion::GodzillaSceneSize && godzilla_scene_draw) {
+                    NoteGodzillaConstants(ring->address);
                 }
                 push_data.AddOffset(binding.buffer, 0);
             }
@@ -2263,6 +2304,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
             if (vsharp.GetSize() == 864 && gbuffer_draw &&
                 memory->IsValidGpuMapping(vsharp.base_address, 0)) {
                 camera_motion->OnConstants(reinterpret_cast<const float*>(vsharp.base_address));
+            } else if (vsharp.GetSize() == Motion::GodzillaSceneSize && godzilla_scene_draw) {
+                NoteGodzillaConstants(vsharp.base_address);
             }
             // Object motion research: the vertex shader buffers of G-buffer draws.
             if (FrameCapture::Active() && gbuffer_draw && stage.sw_stage == Shader::SwStage::Vertex &&

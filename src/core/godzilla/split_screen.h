@@ -74,4 +74,7 @@ void OnFlipQueued(u32 buffer);
 // The view in this display buffer: 0 (player 1), 1 (player 2) or FullScreen.
 s32 ViewOfBuffer(s32 buffer);
 
+// The players' views are being shown side by side: every other frame has another camera.
+bool Splitting();
+
 } // namespace Core::Godzilla::SplitScreen

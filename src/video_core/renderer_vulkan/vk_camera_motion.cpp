@@ -240,6 +240,46 @@ void CameraMotion::OnConstants(const float* data) {
     frame_has_camera = true;
 }
 
+void CameraMotion::OnGodzillaConstants(const float* data, float z_scale, float z_offset) {
+    if (frame_has_camera) {
+        return;
+    }
+    const float* view = data + 16;
+    const float* proj = data + 32;
+    const float* inverse = data + 48;
+    // A perspective camera (w = -z), its planes, and the render size (the shadow camera's is the
+    // shadow map's).
+    if (proj[11] != -1.0f || proj[15] != 0.0f || proj[0] <= 0.0f || proj[5] <= 0.0f ||
+        view[15] != 1.0f || inverse[15] != 1.0f || !(data[72] > 0.0f) || !(data[73] > data[72]) ||
+        data[74] < 64.0f || data[75] < 64.0f) {
+        return;
+    }
+    previous = current;
+    // Row vectors looking along -z become rows of a 3x4 matrix looking along +z.
+    for (u32 row = 0; row < 3; ++row) {
+        for (u32 column = 0; column < 4; ++column) {
+            current.view[row * 4 + column] = view[column * 4 + row] * (row == 2 ? -1.0f : 1.0f);
+            current.inv_view[row * 4 + column] =
+                inverse[column * 4 + row] * (column == 2 ? -1.0f : 1.0f);
+        }
+    }
+    current.proj = {proj[0], proj[5], z_offset - z_scale * proj[10], z_scale * proj[14]};
+    current.valid = true;
+    far_plane = data[73];
+    render_size = {u32(data[74]), u32(data[75])};
+    frame_has_camera = true;
+    if (!previous.valid) {
+        return;
+    }
+    // Another shot (or the other player's view): nothing of the last frame can be reused.
+    const auto move = Multiply(previous.view, current.inv_view);
+    const float distance = std::hypot(move[3], move[7], move[11]);
+    if (move[10] < 0.8f || distance > 40.0f ||
+        std::abs(previous.proj[1] / current.proj[1] - 1.0f) > 0.25f) {
+        previous.valid = false;
+    }
+}
+
 void CameraMotion::OnGBufferPass(VideoCore::ImageId depth) {
     depth_id = depth;
 }

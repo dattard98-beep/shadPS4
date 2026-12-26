@@ -1027,4 +1027,10 @@ s32 ViewOfBuffer(s32 buffer) {
     return g_buffer_views[buffer].load(std::memory_order_acquire);
 }
 
+bool Splitting() {
+    return g_layout != Layout::Off && std::ranges::any_of(g_buffer_views, [](const auto& view) {
+               return view.load(std::memory_order_relaxed) != FullScreen;
+           });
+}
+
 } // namespace Core::Godzilla::SplitScreen

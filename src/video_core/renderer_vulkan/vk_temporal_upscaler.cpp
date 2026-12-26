@@ -14,20 +14,23 @@
 
 #include <vk_mem_alloc.h>
 
+#include "common/logging/log.h"
+#include "core/godzilla/split_screen.h"
+#include "ffx_vk_portable.h"
 #include "mt_settings.h"
 #include "mt_toggles.h"
-#include "ffx_vk_portable.h"
-#include "video_core/host_shaders/upscale_merge_comp.h"
-#include "video_core/host_shaders/upscale_reactive_comp.h"
 #include "video_core/host_shaders/taa_comp.h"
 #include "video_core/host_shaders/taa_sharpen_comp.h"
 #include "video_core/host_shaders/taa_sharpen_ldr_comp.h"
-#include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/host_shaders/upscale_merge_comp.h"
+#include "video_core/host_shaders/upscale_merge_rgba8_comp.h"
+#include "video_core/host_shaders/upscale_reactive_comp.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace Vulkan {
@@ -324,6 +327,9 @@ bool TemporalUpscaler::OnFrameStart() {
     }
     MtSettings::Get().active_render_width = Scaled() ? render_width : scene_targets.Size().width;
     MtSettings::Get().active_render_height = Scaled() ? render_height : scene_targets.Size().height;
+    // Godzilla: only shake the picture when the last one was put together, so that it stands still
+    // in menus, across cuts and in split screen.
+    const bool steady = !godzilla || dispatched_last_frame;
     if (changed || !dispatched_last_frame) reset = true;
     if (changed) jitter_index = 0;
     applied_preset = preset;
@@ -344,7 +350,7 @@ bool TemporalUpscaler::OnFrameStart() {
     opaque_valid = false;
     mask_ready = false;
     // Halton(2, 3); the menu or toggle 1 << 25 disables it.
-    if (!jitter_on) {
+    if (!jitter_on || !steady) {
         jitter = {};
         return changed;
     }
@@ -355,6 +361,54 @@ bool TemporalUpscaler::OnFrameStart() {
     jitter_index = jitter_index % phases + 1;
     jitter = {Halton(jitter_index, 2) - 0.5f, Halton(jitter_index, 3) - 0.5f};
     return changed;
+}
+
+void TemporalUpscaler::OnGodzillaScene(VideoCore::ImageId color) {
+    if (!done_this_frame) {
+        godzilla = true;
+        scene_color = color;
+    }
+}
+
+void TemporalUpscaler::LogGodzilla(const char* state) {
+    if (godzilla_state != state) {
+        godzilla_state = state;
+        LOG_INFO(Render_Vulkan, "Upscaler: {}", state);
+    }
+}
+
+void TemporalUpscaler::OnGodzillaPass(u64 ps_hash) {
+    // The full-screen copy that only some scenes have, bloom's first pass, and the last one.
+    if (!godzilla || done_this_frame || !scene_color ||
+        (ps_hash != 0x719b565b && ps_hash != 0x701f42c9 && ps_hash != 0xfdf96976)) {
+        return;
+    }
+    done_this_frame = true;
+    if (failed || !Active()) {
+        reset = true;
+        LogGodzilla(failed ? "stopped after an error" : "off");
+        return;
+    }
+    if (Scaled()) {
+        reset = true;
+        LogGodzilla("not used: only a 1920x1080 output is supported in battles");
+        return;
+    }
+    if (Core::Godzilla::SplitScreen::Splitting()) {
+        reset = true;
+        LogGodzilla("not used in split screen");
+        return;
+    }
+    if (!camera_motion.Ready()) {
+        reset = true;
+        return; // a cut
+    }
+    Run();
+    if (dispatched_last_frame) {
+        LogGodzilla(UseDlss()                                               ? "DLSS on the battle"
+                    : MtSettings::Get().upscaler == MtSettings::UpscalerTaa ? "TAA on the battle"
+                                                                            : "FSR on the battle");
+    }
 }
 
 void TemporalUpscaler::OnDispatch(u64 cs_hash) {
@@ -602,6 +656,7 @@ void TemporalUpscaler::CreatePipelines() {
         }));
     }
     merge_pipeline = compute(UPSCALE_MERGE_COMP, *merge_pipeline_layout);
+    merge_rgba8_pipeline = compute(UPSCALE_MERGE_RGBA8_COMP, *merge_pipeline_layout);
     storage_layout(3, reactive_desc_layout, reactive_pipeline_layout, 3 * sizeof(float));
     reactive_pipeline = compute(UPSCALE_REACTIVE_COMP, *reactive_pipeline_layout);
     storage_layout(2, taa_sharpen_desc_layout, taa_sharpen_pipeline_layout, sizeof(float));
@@ -1007,20 +1062,21 @@ void TemporalUpscaler::Run() {
     const bool reduced = ReducedScene(color) && scene_targets.EligibleScene(depth);
     const u32 w = reduced ? scene_targets.Size().width : ow;
     const u32 h = reduced ? scene_targets.Size().height : oh;
-    if (color.info.pixel_format != vk::Format::eR16G16B16A16Sfloat ||
-        depth.info.size.width != ow || depth.info.size.height != oh ||
-        !(color.usage_flags & vk::ImageUsageFlagBits::eStorage)) {
+    // Godzilla's scene color is 8-bit, already in display brightness.
+    const auto color_format = color.info.pixel_format;
+    const bool hdr = color_format == vk::Format::eR16G16B16A16Sfloat;
+    if ((!hdr && color_format != vk::Format::eR8G8B8A8Unorm) || depth.info.size.width != ow ||
+        depth.info.size.height != oh || !(color.usage_flags & vk::ImageUsageFlagBits::eStorage)) {
         return;
     }
-    if (!EnsureResources(w, h, ow, oh, true)) {
+    if (!EnsureResources(w, h, ow, oh, hdr)) {
         failed = true;
         return;
     }
     const auto depth_format = depth.info.pixel_format;
     const auto depth_view =
         CachedView(depth, depth_format, vk::ImageAspectFlagBits::eDepth);
-    const auto color_view =
-        CachedView(color, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor);
+    const auto color_view = CachedView(color, color_format, vk::ImageAspectFlagBits::eColor);
 
     scheduler.EndRendering();
     runtime.Transit(&depth, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
@@ -1092,9 +1148,10 @@ void TemporalUpscaler::Run() {
     } else if (UseDlss()) {
         dispatched = RecordDlss(
             cmdbuf,
-            {input_color, input_color_view, color.info.pixel_format, vk::ImageAspectFlagBits::eColor, w, h},
-            {input_depth, input_depth_view, depth_format, vk::ImageAspectFlagBits::eDepth, w, h}, w, h,
-            ow, oh, frame_ms, true);
+            {input_color, input_color_view, color.info.pixel_format,
+             vk::ImageAspectFlagBits::eColor, w, h},
+            {input_depth, input_depth_view, depth_format, vk::ImageAspectFlagBits::eDepth, w, h}, w,
+            h, ow, oh, frame_ms, hdr);
     } else {
         FfxVkPortableUpscaleDispatchInfo info{};
         info.structSize = sizeof(info);
@@ -1134,7 +1191,7 @@ void TemporalUpscaler::Run() {
         info.frameTimeMilliseconds = frame_ms;
         info.preExposure = 1.0f;
         info.cameraNear = camera_motion.Near();
-        info.cameraFar = 3000.0f;
+        info.cameraFar = camera_motion.Far();
         info.cameraVerticalFovRadians = camera_motion.VerticalFov();
         info.viewSpaceToMeters = 1.0f;
         // RCAS strength 0..1 (menu, MT_FSR_SHARPNESS); jitter at 1:1 softens the image slightly.
@@ -1146,7 +1203,9 @@ void TemporalUpscaler::Run() {
     
         FfxVkPortableUpscaleCreateInfo create_info{};
         create_info.structSize = sizeof(create_info);
-        create_info.flags = FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE;
+        create_info.flags =
+            hdr ? FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE
+                : 0;
         create_info.maxRenderSize = {w, h};
         create_info.maxOutputSize = {ow, oh};
         if (const u64 issues = ffxVkPortableValidateUpscaleDispatchInfo(&create_info, &info)) {
@@ -1220,7 +1279,8 @@ void TemporalUpscaler::Run() {
                              ? 1
                          : debug_view == MtSettings::DebugMotion ? 2
                                                                  : 0;
-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *merge_pipeline);
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
+                            hdr ? *merge_pipeline : *merge_rgba8_pipeline);
         cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *merge_pipeline_layout, 0,
                                     writes);
         cmdbuf.pushConstants(*merge_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
@@ -1729,7 +1789,7 @@ void TemporalUpscaler::RunScaled() {
     info.frameTimeMilliseconds = frame_ms;
     info.preExposure = 1.0f;
     info.cameraNear = camera_motion.Near();
-    info.cameraFar = 3000.0f;
+    info.cameraFar = camera_motion.Far();
     info.cameraVerticalFovRadians = camera_motion.VerticalFov();
     info.viewSpaceToMeters = 1.0f;
     info.sharpness = std::min(settings.sharpness.load(), 1.0f);
@@ -1951,7 +2011,7 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
         .jitter = {sign * jitter[0], sign * jitter[1]},
         .frame_ms = frame_ms,
         .near_plane = camera_motion.Near(),
-        .far_plane = 3000.0f,
+        .far_plane = camera_motion.Far(),
         .vertical_fov = camera_motion.VerticalFov(),
         .sharpness = std::min(settings.sharpness.load(), 1.0f),
         .sharpen = settings.sharpen,

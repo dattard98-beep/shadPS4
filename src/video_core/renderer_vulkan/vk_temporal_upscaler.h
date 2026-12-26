@@ -64,6 +64,18 @@ public:
     /// Before a compute dispatch: the post-processing combine shader triggers the upscale.
     void OnDispatch(u64 cs_hash);
 
+    /// A draw of Godzilla's scene: `color` is its 8-bit scene color.
+    void OnGodzillaScene(VideoCore::ImageId color);
+
+    /// A draw into Godzilla's scene color, with or without the depth buffer (effects), before the
+    /// upscale.
+    [[nodiscard]] bool GodzillaScene(VideoCore::ImageId color) const noexcept {
+        return godzilla && !done_this_frame && color && color == scene_color;
+    }
+
+    /// Before a draw: the first full-screen pass after Godzilla's scene triggers the upscale.
+    void OnGodzillaPass(u64 ps_hash);
+
     /// Start of a frame in the command stream (display pass).
     bool OnFrameStart();
     bool RasterScaling() const;
@@ -140,6 +152,7 @@ private:
     u64 view_uses = 0;
 
     void Run();
+    void LogGodzilla(const char* state);
     void RunScaled();
     void RunUiOnly(VideoCore::ImageId color, VideoCore::ImageId depth);
     void EnsureUiResources(u32 width, u32 height, vk::Format color, vk::Format depth);
@@ -196,6 +209,8 @@ private:
     bool failed = false;
     u64 trigger_hash = 0x9a9cf8a9;
     VideoCore::ImageId scene_color{};
+    bool godzilla = false;                ///< the last scene was one of Godzilla's
+    const char* godzilla_state = nullptr; ///< last logged
     bool done_this_frame = false;
     u32 preset_file_frames = 0; ///< MT_PRESET_FILE polling
     int applied_output = -1;
@@ -267,6 +282,7 @@ private:
     vk::UniqueDescriptorSetLayout merge_desc_layout;
     vk::UniquePipelineLayout merge_pipeline_layout;
     vk::UniquePipeline merge_pipeline;
+    vk::UniquePipeline merge_rgba8_pipeline;
     std::array<VideoCore::UniqueImage, 2> taa_history;
     std::array<vk::UniqueImageView, 2> taa_history_views;
     u32 taa_next = 0;

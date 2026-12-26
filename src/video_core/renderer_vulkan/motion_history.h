@@ -41,14 +41,16 @@ VertexRange IndexedRange(std::span<const Index, Extent> indices, int32_t base_ve
 // scene constants (camera), 416-byte model constants and palettes of 3x4 bone matrices
 // (48 bytes per bone). Characters have 656+ bytes; weapons and props 2-8 bones (96-384).
 enum class BufferRole { Other, Skeleton, SmallSkeleton };
+// Godzilla: 336-byte scene constants, palettes of 4x4 bone matrices (64 bytes per bone).
+constexpr uint32_t GodzillaSceneSize = 336;
 inline BufferRole ClassifyBuffer(uint32_t size) {
-    if (size == 864 || size > 16384) {
+    if (size == 864 || size == GodzillaSceneSize || size > 16384) {
         return BufferRole::Other;
     }
     if (size >= 640) {
         return BufferRole::Skeleton;
     }
-    return size >= 96 && size % 48 == 0 ? BufferRole::SmallSkeleton : BufferRole::Other;
+    return size >= 96 && (size % 48 == 0 || (size >= 256 && size % 64 == 0)) ? BufferRole::SmallSkeleton : BufferRole::Other;
 }
 
 // Scanning and hashing the index list of every stored draw each frame took ~10% of the GPU

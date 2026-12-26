@@ -886,6 +886,24 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
                           regs.depth_buffer.DepthValid() &&
                           regs.depth_buffer.NumSamples() == 1 && !regs.IsClipDisabled() &&
                           regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs;
+        // Godzilla draws its scene into one 8-bit target. Its monsters move like the bones say.
+        const auto& color = regs.color_buffers[0];
+        const auto upscaler = MtSettings::Get().upscaler.load(std::memory_order_relaxed);
+        if (bound == 1 && upscaler != MtSettings::UpscalerOff && color &&
+            regs.color_target_mask.GetMask(0) &&
+            color.GetDataFmt() == AmdGpu::DataFormat::Format8_8_8_8 &&
+            color.GetNumberFmt() == AmdGpu::NumberFormat::Unorm && !regs.blend_control[0].enable &&
+            regs.depth_buffer.DepthValid() &&
+            regs.depth_buffer.z_info.format == AmdGpu::DepthBuffer::ZFormat::Z32Float) {
+            motion_possible =
+                Shader::MotionVectors::positions_address != 0 &&
+                !regs.color_buffers[Shader::MotionVectors::Output] &&
+                regs.depth_control.depth_write_enable && color.Pitch() >= 1280 &&
+                std::abs(s32(color.Pitch()) - s32(regs.depth_buffer.Pitch())) <= 128 &&
+                regs.depth_buffer.NumSamples() == 1 && color.NumSamples() == 1 &&
+                !regs.IsClipDisabled() &&
+                regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs;
+        }
     }
     sel.motion = false;
 
