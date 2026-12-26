@@ -416,7 +416,16 @@ bool Linker::Resolve(const std::string& name, Loader::SymbolType sym_type, Modul
     sr.module = module->name;
     sr.type = sym_type;
 
-    const auto* record = m_hle_symbols.FindSymbol(sr);
+    const Loader::SymbolRecord* record = nullptr;
+    if (sr.library == "libSceRudp" && std::ranges::contains(m->GetExportLibs(), *library)) {
+        record = m->export_sym.FindSymbol(sr); // Sony's library calls itself, not rudp_choice.cpp
+        if (record) {
+            *return_info = *record;
+            return true;
+        }
+    }
+
+    record = m_hle_symbols.FindSymbol(sr);
     if (record) {
         *return_info = *record;
         Core::Devtools::Widget::ModuleList::AddModule(sr.library);

@@ -1049,6 +1049,17 @@ void Manager::OnMatchStart() {
     MirrorPatch::Reset();
 }
 
+void Manager::NoMods(u16 member_id) {
+    auto& d = *impl_;
+    std::scoped_lock lock{d.mutex};
+    const auto it = d.peers.find(member_id);
+    if (it == d.peers.end() || it->second.gave_up || it->second.manifest) {
+        return;
+    }
+    it->second.gave_up = true;
+    d.Log(LogLevel::Info, "'" + it->second.info.name + "' has no files to share; using ours");
+}
+
 void Manager::OnPacket(u32 addr, u16 port, const u8* data, size_t len) {
     auto& d = *impl_;
     std::scoped_lock lock{d.mutex};

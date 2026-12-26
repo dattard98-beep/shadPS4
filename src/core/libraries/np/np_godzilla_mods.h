@@ -9,7 +9,19 @@
 #include <optional>
 #include <string>
 
+#include "common/types.h"
+
 namespace Libraries::Np::GodzillaMods {
+
+// What another player told us about himself ("GZHI" on the mod-sync channel). Older builds say
+// nothing.
+//   u8 version (1), u8 platform (1 emulator, 4 a real PS4), u8 flags (1: understands the packets of
+//   our own sceRudp), u8 heard (1: got ours)
+constexpr u8 kPlatformEmulator = 1;
+constexpr u8 kPlatformPs4 = 4;
+constexpr u8 kFlagOpenRudp = 1;
+// True when everybody else in the room said that he understands the packets of our own sceRudp.
+bool EverybodySpeaksOpenRudp();
 
 // Called from the signaling thread loop: moves packets and follows the current room.
 void Tick();

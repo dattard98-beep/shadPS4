@@ -18,6 +18,7 @@
 #include "core/libraries/libpng/pngenc.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/ngs2/ngs2.h"
+#include "core/libraries/np/np_matching2/np_matching2_signaling.h"
 #include "core/libraries/rtc/rtc.h"
 #include "core/libraries/rudp/rudp.h"
 #include "core/libraries/sysmodule/sysmodule_error.h"
@@ -268,8 +269,18 @@ s32 loadModuleInternal(s32 index, s32 argc, const void* argv, s32* res_out) {
         const auto& module_path = sys_module_path / mod_name;
         if (std::filesystem::exists(module_path)) {
             LOG_INFO(Loader, "Loading {}", mod_name);
+            const bool rudp_choice =
+                mod_name == "libSceRudp.sprx" && Np::NpMatching2::OpenHostMatchingActive();
+            if (rudp_choice) {
+                // Before the module: the game's imports go to whatever is there first.
+                Rudp::RegisterChoice(&linker->GetHLESymbols());
+            }
             s32 handle = linker->LoadAndStartModule(module_path, argc, argv, &start_result);
             ASSERT_MSG(handle >= 0, "Failed to load module {}", mod_name);
+            if (rudp_choice) {
+                Rudp::SetSonyLibrary(
+                    [&](const char* nid) { return linker->GetModule(handle)->FindByNid(nid); });
+            }
             mod.handle = handle;
         } else {
             // Allowed LLE that isn't present, log message

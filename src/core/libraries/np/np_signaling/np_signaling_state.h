@@ -147,6 +147,8 @@ struct PeerTransport {
     s32 status = ORBIS_NP_SIGNALING_CONN_STATUS_INACTIVE;
     ConnState state = ConnState::Inactive;
 
+    u32 peer_conn_id = 0; // the peer's own number for this connection, from his last handshake
+
     bool peer_activated = false;
     bool peer_established = false;
     bool transport_established_fired = false;

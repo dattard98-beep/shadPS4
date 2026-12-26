@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "common/types.h"
 
 namespace Core::Loader {
@@ -52,4 +54,10 @@ s32 PS4_SYSV_ABI sceRudpTerminate(s32 ctx_id);
 s32 PS4_SYSV_ABI sceRudpWrite(s32 ctx_id, const void* data, u64 len, u8 flags);
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym);
+
+// GODZILLA with Sony's libSceRudp.sprx in sys_modules: its packets are not ours, and only builds with
+// that file understand them. The game's calls then go through here (rudp_choice.cpp), to our own
+// sceRudp when everybody in the room said that he understands it, and to Sony's otherwise.
+void RegisterChoice(Core::Loader::SymbolsResolver* sym);
+void SetSonyLibrary(const std::function<void*(const char* nid)>& find);
 } // namespace Libraries::Rudp
