@@ -60,6 +60,9 @@ public:
     // The match is loading: start counting monster file opens again.
     void OnMatchStart();
 
+    // This player cannot share files (he plays on a PS4): do not wait for his.
+    void NoMods(u16 member_id);
+
     void OnPacket(u32 addr, u16 port, const u8* data, size_t len);
     void Tick();
 

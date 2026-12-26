@@ -1067,6 +1067,7 @@ void HandleHandshakePacket(u32 from_addr, u16 from_port,
             auto& t = NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
             t.last_peer_rx_us = NpSignaling::NowUs();
             ++t.rx_packets;
+            t.peer_conn_id = pkt.from_conn_id;
             // NAT traversal: always answer the address the peer's packets really come from. A
             // strict router can use a different public port toward us than the one the server
             // saw, and replies sent to the server-reported port never arrive.
@@ -1291,6 +1292,14 @@ void HandleControlPacket(u32 from_addr, u16 from_port, const NpSignaling::Signal
                 establish_transport = transport_id;
             }
         } else if (kind == NpSignaling::ControlKind::Close) {
+            const auto& t =
+                NpHandler::GetInstance().GetSignalingState().peer_transports[transport_id];
+            if (t.peer_conn_id != 0 && pkt.from_conn_id != 0 &&
+                t.peer_conn_id != pkt.from_conn_id) {
+                // He left the room and came back: this closes the connection from before.
+                LOG_INFO(Lib_NpSignaling, "Signaling: late close from '{}' ignored", from_id);
+                return;
+            }
             const s32 conn_id = FindConnectionByOnlineIdLocked(from_id);
             const NpSignaling::ControlReason reason =
                 static_cast<NpSignaling::ControlReason>(pkt.reason);

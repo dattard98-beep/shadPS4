@@ -972,7 +972,17 @@ void AppendOpenHostFilter(shadnet::SearchRoomRequest& req,
              "Open-host matching: we are BLOCKED, only looking for rooms hosted by open players");
 }
 
-// Logs each found room's host status and removes the tag so the game only sees its own data.
+// Godzilla ignores data whose date is not newer than what it has. That one came with the server's
+// date, ours has this PC's, whose clock may be behind.
+template <typename Bins>
+void KeepNewer(std::vector<ShadNet::MatchingBinAttr>& updates, const Bins& had) {
+    for (auto& bin : updates) {
+        if (const auto it = had.find(bin.attr_id); it != had.end()) {
+            bin.update_date = std::max<u64>(bin.update_date, it->second.update_date + 1);
+        }
+    }
+}
+
 void EchoSelfMemberUpdate(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2RequestId req_id,
                           bool success) {
     SelfMemberUpdate u;
@@ -1008,6 +1018,7 @@ void EchoSelfMemberUpdate(OrbisNpMatching2ContextId ctx_id, OrbisNpMatching2Requ
         const u32 filter = u.flag_filter & ~ORBIS_NP_MATCHING2_ROOMMEMBER_FLAG_ATTR_OWNER;
         n.member_flag_attr = (member_it->second.flag_attr & ~filter) | (u.flag_attr & filter);
         n.member_group_id = member_it->second.group_id;
+        KeepNewer(u.bins, member_it->second.bins);
     }
     n.member_bin_attrs = std::move(u.bins);
     LOG_INFO(Lib_NpMatching2,
