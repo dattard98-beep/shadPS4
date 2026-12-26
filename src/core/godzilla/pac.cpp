@@ -398,8 +398,8 @@ size_t ReplaceAll(std::vector<u8>* data, const std::string& from, const std::str
     }
 }
 
-// Finds "chr/chNN/<name>" ("chr/plNN/" for Anguirus, Rodan and Battra) in `data` and, when `to` is given, rewrites <name> (same length).
-// Returns how many it found.
+// Finds "chr/chNN/<name>" ("chr/plNN/" for Anguirus, Rodan and Battra) in `data` and, when `to` is
+// given, rewrites <name> (same length). Returns how many it found.
 size_t ChrPaths(std::vector<u8>* data, const std::string& name, const std::string* to) {
     const std::string needle = "/" + name;
     size_t count = 0;
