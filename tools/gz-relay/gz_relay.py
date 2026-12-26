@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import logging
 import struct
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -163,7 +164,11 @@ async def main():
 
 
 if __name__ == "__main__":
+    # On Windows the default event loop of older Pythons stops receiving for good once a player's
+    # port has closed (gh-91227). The selector loop does not.
+    loop = asyncio.SelectorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
     try:
-        asyncio.run(main())
+        loop.run_until_complete(main())
     except KeyboardInterrupt:
         pass
