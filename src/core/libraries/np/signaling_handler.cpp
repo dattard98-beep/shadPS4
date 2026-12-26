@@ -527,7 +527,9 @@ s32 EnsureTransportLocked(const OrbisNpOnlineId& local_online_id,
             transport.online_id = peer_online_id;
             transport.npid = peer_npid;
         }
-        if (addr != 0 && port != 0) {
+        // Where a connected peer's packets come from is better than what the server says: at home
+        // that is the router's address, which often leads nowhere from the inside.
+        if (addr != 0 && port != 0 && transport.state != NpSignaling::ConnState::Established) {
             transport.addr = addr;
             transport.port = port;
         }
@@ -1885,6 +1887,17 @@ void StartMatching2(NpMatching2::ContextObject& ctx) {
     }
 }
 
+void StopMatching2Peer(s32 conn_id, s32 error_code) {
+    bool close_transport = false;
+    {
+        NpSignaling::SignalingMutexGuard lock;
+        close_transport = !HasSig1ConnectionForTransportLocked(conn_id);
+    }
+    if (close_transport) {
+        CloseTransportAndDispatchDead(conn_id, error_code, error_code);
+    }
+}
+
 void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching2RoomId room_id,
                    s32 error_code) {
     std::vector<s32> transports;
@@ -1902,14 +1915,7 @@ void StopMatching2(NpMatching2::ContextObject& ctx, NpMatching2::OrbisNpMatching
     }
 
     for (const s32 transport_id : transports) {
-        bool close_transport = false;
-        {
-            NpSignaling::SignalingMutexGuard lock;
-            close_transport = !HasSig1ConnectionForTransportLocked(transport_id);
-        }
-        if (close_transport) {
-            CloseTransportAndDispatchDead(transport_id, error_code, error_code);
-        }
+        StopMatching2Peer(transport_id, error_code);
     }
 }
 

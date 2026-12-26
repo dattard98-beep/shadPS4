@@ -602,6 +602,7 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
 
     auto payload_owner = std::make_shared<CallbackPayload>();
     CallbackPayload& p = *payload_owner;
+    s32 left_conn_id = 0;
 
     {
         auto cache = NpHandler::GetInstance().LockMatching2Cache(ctx->ctx_id);
@@ -654,7 +655,10 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
                                          ORBIS_NP_MATCHING2_SIGNALING_EVENT_DEAD,
                                          ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
             room_it->second.members.erase(mem_it);
-            cache->peers.erase(member_id);
+            if (const auto peer_it = cache->peers.find(member_id); peer_it != cache->peers.end()) {
+                left_conn_id = peer_it->second.conn_id;
+                cache->peers.erase(peer_it);
+            }
             break;
         }
         case ORBIS_NP_MATCHING2_ROOM_EVENT_KICKEDOUT: {
@@ -850,6 +854,11 @@ void HandleRoomEvent(const ShadNet::NotifyRoomEvent& n) {
     ev.payload_owner = std::move(payload_owner);
     ScheduleEvent(std::move(ev));
 
+    if (left_conn_id != 0) {
+        // Else the next match with him starts on a connection that he no longer has.
+        SignalingHandler::StopMatching2Peer(left_conn_id,
+                                            ORBIS_NP_MATCHING2_SIGNALING_ERROR_TERMINATED_BY_PEER);
+    }
     if (event == ORBIS_NP_MATCHING2_ROOM_EVENT_MEMBER_JOINED) {
         SignalingHandler::StartMatching2(*ctx);
     }
