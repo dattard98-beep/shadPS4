@@ -7,10 +7,10 @@
 
 #include <imgui.h>
 
+#include "core/godzilla/skin_select.h"
 #include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
 #include "core/godzilla/weather_menu.h"
-#include "core/godzilla/skin_select.h"
 #include "imgui/imgui_layer.h"
 #include "imgui/weather_layer.h"
 
@@ -154,8 +154,8 @@ void DrawFall(ImDrawList& list, const View& view, const Picture& picture) {
     }
 }
 
-// Where a view is in the window. The whole picture is centered, in the camera's own shape; `half`
-// is the view of a split screen, placed as the presenter does.
+// Where a view is in a picture that starts at 0, 0. The whole picture is centered, in the camera's
+// own shape; `half` is the view of a split screen, placed as the presenter does.
 Picture PictureOf(const View& view, const ImVec2& screen, s32 half) {
     using namespace Core::Godzilla::SplitScreen;
     const bool fill = half >= 0 && GetLayout() == Layout::Fill;
@@ -184,43 +184,15 @@ Picture PictureOf(const View& view, const ImVec2& screen, s32 half) {
     return picture;
 }
 
+// Keeps the volume of the weather in step with the settings; the fall itself is drawn by DrawOver.
 class WeatherLayer final : public Layer {
 public:
     void Draw() override {
         Core::Godzilla::SkinSelect::CheckWeatherVolume();
-        const auto views = Core::Godzilla::Weather::GetViews();
-        const ImVec2 screen = GetIO().DisplaySize;
-        if (screen.x <= 0.0f || screen.y <= 0.0f ||
-            (views.view[0].strength <= 0.0f && views.view[1].strength <= 0.0f)) {
-            return;
-        }
-        SetNextWindowPos({0.0f, 0.0f});
-        SetNextWindowSize(screen);
-        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f, 0.0f});
-        PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        if (Begin("##godzilla_weather", nullptr,
-                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking |
-                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus)) {
-            ImDrawList& list = *GetWindowDrawList();
-            for (u32 i = 0; i < views.view.size(); ++i) {
-                const View& view = views.view[i];
-                if (view.strength <= 0.0f || view.projection[0] == 0.0f) {
-                    continue;
-                }
-                const Picture picture = PictureOf(view, screen, views.split ? s32(i) : -1);
-                list.PushClipRect(picture.min, picture.max, true);
-                DrawFall(list, view, picture);
-                list.PopClipRect();
-            }
-        }
-        End();
-        PopStyleVar(2);
     }
 
     bool ShouldKeepDrawing() override {
-        return false; // only over frames the game draws
+        return false;
     }
 };
 
@@ -279,6 +251,27 @@ PausePanelLayer g_pause_panel;
 void Register() {
     Layer::AddLayer(&g_layer);
     Layer::AddLayer(&g_pause_panel);
+}
+
+void DrawOver(const ImVec2& min, const ImVec2& max) {
+    const auto views = Core::Godzilla::Weather::GetViews();
+    const ImVec2 size{max.x - min.x, max.y - min.y};
+    if (size.x <= 0.0f || size.y <= 0.0f) {
+        return;
+    }
+    ImDrawList& list = *GetWindowDrawList();
+    for (u32 i = 0; i < views.view.size(); ++i) {
+        const View& view = views.view[i];
+        if (view.strength <= 0.0f || view.projection[0] == 0.0f) {
+            continue;
+        }
+        Picture picture = PictureOf(view, size, views.split ? s32(i) : -1);
+        picture.min = {picture.min.x + min.x, picture.min.y + min.y};
+        picture.max = {picture.max.x + min.x, picture.max.y + min.y};
+        list.PushClipRect(picture.min, picture.max, true);
+        DrawFall(list, view, picture);
+        list.PopClipRect();
+    }
 }
 
 void Unregister() {

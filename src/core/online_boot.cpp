@@ -51,9 +51,7 @@ Connection Ask() {
         LOG_WARNING(Loader, "Online: could not ask how to connect: {}", SDL_GetError());
         return Connection::Unset;
     }
-    return picked == 1   ? Connection::Direct
-           : picked == 2 ? Connection::HideIp
-                         : Connection::Unset;
+    return picked == 1 ? Connection::Direct : picked == 2 ? Connection::HideIp : Connection::Unset;
 }
 
 } // namespace

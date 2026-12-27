@@ -18,6 +18,7 @@
 #include "imgui/renderer/imgui_impl_vulkan.h"
 #include "imgui/shadnet_notifications_layer.h"
 #include "imgui/split_screen_layer.h"
+#include "imgui/weather_layer.h"
 #include "sdl_window.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderdoc.h"
@@ -501,9 +502,11 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     ImGui::ShadNetNotify::Register();
     ImGui::InvitationPrompt::Register();
     ImGui::SplitScreenPrompt::Register();
+    ImGui::WeatherOverlay::Register();
 }
 
 Presenter::~Presenter() {
+    ImGui::WeatherOverlay::Unregister();
     ImGui::SplitScreenPrompt::Unregister();
     ImGui::InvitationPrompt::Unregister();
     ImGui::ShadNetNotify::Unregister();
@@ -1012,6 +1015,12 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 } else {
                     ImGui::SetCursorPos(ImGui::GetCursorStartPos() + offset);
                     ImGui::Image(game_texture, size);
+                }
+
+                if (!Libraries::SystemService::IsSplashVisible()) {
+                    const ImVec2 corner =
+                        ImGui::GetWindowPos() + ImGui::GetCursorStartPos() + offset;
+                    ImGui::WeatherOverlay::DrawOver(corner, corner + size);
                 }
 
                 if (EmulatorSettings.IsNullGPU()) {
