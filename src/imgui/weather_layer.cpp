@@ -7,6 +7,7 @@
 
 #include <imgui.h>
 
+#include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
 #include "imgui/imgui_layer.h"
 #include "imgui/weather_layer.h"
@@ -149,28 +150,45 @@ void DrawFall(ImDrawList& list, const View& view, const Picture& picture) {
     }
 }
 
+// Where a view is in the window. The whole picture is centered, in the camera's own shape; `half`
+// is the view of a split screen, placed as the presenter does.
+Picture PictureOf(const View& view, const ImVec2& screen, s32 half) {
+    using namespace Core::Godzilla::SplitScreen;
+    const bool fill = half >= 0 && GetLayout() == Layout::Fill;
+    const float shape = std::abs(view.projection[5] / view.projection[0]);
+    const float aspect = std::clamp(fill ? shape * 2.0f : shape, 0.5f, 5.0f);
+    ImVec2 size = screen;
+    if (screen.x / screen.y > aspect) {
+        size.x = screen.y * aspect;
+    } else {
+        size.y = screen.x / aspect;
+    }
+    Picture picture{{(screen.x - size.x) * 0.5f, (screen.y - size.y) * 0.5f},
+                    {(screen.x + size.x) * 0.5f, (screen.y + size.y) * 0.5f}};
+    if (half >= 0) {
+        const float width = (size.x - 2.0f) * 0.5f;
+        if (half == 0) {
+            picture.max.x = picture.min.x + width;
+        } else {
+            picture.min.x = picture.max.x - width;
+        }
+        if (!fill) {
+            picture.min.y += size.y * 0.25f;
+            picture.max.y -= size.y * 0.25f;
+        }
+    }
+    return picture;
+}
+
 class WeatherLayer final : public Layer {
 public:
     void Draw() override {
-        View view;
-        if (!Core::Godzilla::Weather::GetView(view)) {
-            return;
-        }
+        const auto views = Core::Godzilla::Weather::GetViews();
         const ImVec2 screen = GetIO().DisplaySize;
-        if (screen.x <= 0.0f || screen.y <= 0.0f || view.projection[0] == 0.0f) {
+        if (screen.x <= 0.0f || screen.y <= 0.0f ||
+            (views.view[0].strength <= 0.0f && views.view[1].strength <= 0.0f)) {
             return;
         }
-        // The picture is centered in the window, in the camera's own shape.
-        const float aspect =
-            std::clamp(std::abs(view.projection[5] / view.projection[0]), 0.5f, 5.0f);
-        ImVec2 size = screen;
-        if (screen.x / screen.y > aspect) {
-            size.x = screen.y * aspect;
-        } else {
-            size.y = screen.x / aspect;
-        }
-        const Picture picture{{(screen.x - size.x) * 0.5f, (screen.y - size.y) * 0.5f},
-                              {(screen.x + size.x) * 0.5f, (screen.y + size.y) * 0.5f}};
         SetNextWindowPos({0.0f, 0.0f});
         SetNextWindowSize(screen);
         PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f, 0.0f});
@@ -181,9 +199,16 @@ public:
                       ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking |
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus)) {
             ImDrawList& list = *GetWindowDrawList();
-            list.PushClipRect(picture.min, picture.max, true);
-            DrawFall(list, view, picture);
-            list.PopClipRect();
+            for (u32 i = 0; i < views.view.size(); ++i) {
+                const View& view = views.view[i];
+                if (view.strength <= 0.0f || view.projection[0] == 0.0f) {
+                    continue;
+                }
+                const Picture picture = PictureOf(view, screen, views.split ? s32(i) : -1);
+                list.PushClipRect(picture.min, picture.max, true);
+                DrawFall(list, view, picture);
+                list.PopClipRect();
+            }
         }
         End();
         PopStyleVar(2);

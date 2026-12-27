@@ -14,7 +14,8 @@
 // reads the seed and never draws from the game's random numbers, which would end the match.
 //
 // GZ_WEATHER, or a file weather.txt with the same word in the shadPS4 user folder:
-//   random (default), off, clear, rain, fog, snow, storm, snowstorm. A fixed weather is for offline battles.
+//   random (default), off, clear, rain, fog, snow, storm, snowstorm. A fixed weather is for offline
+//   battles.
 // GZ_LIGHTNING=0 leaves out the flashes of a storm.
 
 #pragma once
@@ -47,8 +48,13 @@ struct View {
     std::array<float, 16> projection{}; // view to clip
 };
 
-// False when there is no battle with rain or snow on screen.
-bool GetView(View& out);
+// What is on screen with rain or snow in it: nothing, one view, or the two of a split screen, where
+// a view that is not there has no strength.
+struct Views {
+    std::array<View, 2> view{};
+    bool split = false;
+};
+Views GetViews();
 
 // The weather of a battle; the same on every PC for the same seed and stage.
 Kind Roll(u32 seed, u32 stage);

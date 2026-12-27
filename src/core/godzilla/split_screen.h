@@ -58,6 +58,9 @@ Prompt GetPrompt();
 // Before the game is loaded: not switched off by GZ_SPLIT.
 bool MayBeUsed();
 
+// The view the game draws this frame, as ViewOfBuffer. On the game's main thread only.
+s32 DrawnView();
+
 // Off until Apply has hooked the game.
 Layout GetLayout();
 

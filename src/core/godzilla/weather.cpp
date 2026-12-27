@@ -18,6 +18,7 @@
 
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
 #include "core/godzilla/weather_ground.h"
 #include "core/godzilla/weather_sky.h"
@@ -94,8 +95,8 @@ std::array<float, LookValues> g_written{};
 bool g_changed = false;
 
 std::mutex g_view_mutex;
-View g_view;
-std::chrono::steady_clock::time_point g_view_time;
+Views g_views;
+std::array<std::chrono::steady_clock::time_point, 2> g_view_times;
 
 template <typename T>
 T& At(u64 address) {
@@ -285,20 +286,24 @@ std::array<float, LookValues> Change(const std::array<float, LookValues>& from, 
 
 void Publish(float strength, float light) {
     std::scoped_lock lock{g_view_mutex};
-    g_view.kind = g_kind;
-    g_view.strength = strength;
-    g_view.seconds = float(g_steps) / StepsPerSecond;
-    g_view.light = light;
+    const s32 half = SplitScreen::DrawnView();
+    const u32 index = half == 1 ? 1 : 0;
+    g_views.split = half >= 0;
+    View& view = g_views.view[index];
+    view.kind = g_kind;
+    view.strength = strength;
+    view.seconds = float(g_steps) / StepsPerSecond;
+    view.light = light;
     const u64 camera = At<u64>(ActiveCamera);
     if (!camera) {
-        g_view.strength = 0.0f;
+        view.strength = 0.0f;
         return;
     }
-    std::memcpy(g_view.eye.data(), &Field<float>(camera, CameraEye), sizeof(g_view.eye));
-    std::memcpy(g_view.view.data(), &Field<float>(camera, CameraView), sizeof(g_view.view));
-    std::memcpy(g_view.projection.data(), &Field<float>(camera, CameraProjection),
-                sizeof(g_view.projection));
-    g_view_time = std::chrono::steady_clock::now();
+    std::memcpy(view.eye.data(), &Field<float>(camera, CameraEye), sizeof(view.eye));
+    std::memcpy(view.view.data(), &Field<float>(camera, CameraView), sizeof(view.view));
+    std::memcpy(view.projection.data(), &Field<float>(camera, CameraProjection),
+                sizeof(view.projection));
+    g_view_times[index] = std::chrono::steady_clock::now();
 }
 
 // A battle begins; its stage is chosen and, online, its seed is set.
@@ -561,15 +566,19 @@ void SkyShaderUnknown() {
     g_sky_shader = false;
 }
 
-bool GetView(View& out) {
+Views GetViews() {
     std::scoped_lock lock{g_view_mutex};
-    // A battle that is drawn sets it every frame.
-    if (std::chrono::steady_clock::now() - g_view_time > std::chrono::milliseconds(250) ||
-        g_view.strength <= 0.0f || g_view.kind == Kind::Clear || g_view.kind == Kind::Fog) {
-        return false;
+    Views views = g_views;
+    const auto now = std::chrono::steady_clock::now();
+    for (u32 i = 0; i < views.view.size(); ++i) {
+        // A battle that is drawn sets it every frame.
+        View& view = views.view[i];
+        if (now - g_view_times[i] > std::chrono::milliseconds(250) || (i == 1 && !views.split) ||
+            view.kind == Kind::Clear || view.kind == Kind::Fog) {
+            view.strength = 0.0f;
+        }
     }
-    out = g_view;
-    return true;
+    return views;
 }
 
 bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string* message) {
