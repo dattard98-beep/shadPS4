@@ -18,6 +18,7 @@
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
+#include "video_core/renderer_vulkan/vk_shader_patch.h"
 #include "video_core/renderer_vulkan/vk_async_compiler.h"
 
 template <>
@@ -201,8 +202,12 @@ private:
 
     void DumpShader(std::span<const u32> code, u64 hash, Shader::HwStage stage, size_t perm_idx,
                     std::string_view ext);
+    /// The mod's replacement for this permutation, when there is one that fits `generated`.
     std::optional<std::vector<u32>> GetShaderPatch(u64 hash, Shader::HwStage stage, size_t perm_idx,
-                                                   std::string_view ext);
+                                                   std::span<const u32> generated) const;
+    /// A shader from the store, which only holds the emulator's own versions, or its replacement.
+    vk::ShaderModule CompileStored(std::span<const u32> spv, u64 hash, Shader::HwStage stage,
+                                   size_t perm_idx) const;
     vk::ShaderModule CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                    const std::span<const u32>& code, size_t perm_idx,
                                    Shader::Backend::Bindings& binding);
@@ -221,6 +226,7 @@ private:
     vk::UniquePipelineCache pipeline_cache;
     vk::UniquePipelineLayout pipeline_layout;
     Shader::Profile profile{};
+    ShaderPatch::Index shader_patches; ///< filled at the start, then only read (any thread)
     Shader::Pools pools;
     CompilerPool<Shader::Pools> compiler_pools{8};
     std::unique_ptr<AsyncCompiler> compiler, capture_compiler;

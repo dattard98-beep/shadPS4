@@ -418,6 +418,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         LOG_INFO(Render_Vulkan, "minustwo: async graphics compilation ready ({} capture, {} compile workers)",
                  capture_count, count);
     }
+    if (EmulatorSettings.IsPatchShaders()) {
+        shader_patches.Scan(Common::FS::GetUserPath(Common::FS::PathType::ShaderDir) / "patch");
+    }
 }
 
 PipelineCache::~PipelineCache() {
@@ -528,10 +531,9 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
                                                     build->binding);
         DumpShader(build->code, build->info.pgm_hash, build->info.hw_stage, build->permutation, "bin");
         DumpShader(spv, build->info.pgm_hash, build->info.hw_stage, build->permutation, "spv");
-        auto patch = GetShaderPatch(build->info.pgm_hash, build->info.hw_stage,
-                                    build->permutation, "spv");
-        build->module = CompileSPV(patch && EmulatorSettings.IsPatchShaders() ? *patch : spv,
-                                    instance.GetDevice());
+        const auto patch = GetShaderPatch(build->info.pgm_hash, build->info.hw_stage,
+                                          build->permutation, spv);
+        build->module = CompileSPV(patch ? *patch : spv, instance.GetDevice());
         build->binary = std::move(spv);
         build->ir.reset();
         compiler_pools.Recycle(std::move(build->pools));
@@ -975,6 +977,13 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         if (all_motion) {
             sel.motion = true;
         }
+        // A mod's replacement has no motion output, and the motion variant would be another
+        // permutation, without the replacement: its draws keep the ordinary shaders.
+        const auto* fs = sel.infos[static_cast<u32>(Shader::SwStage::Fragment)];
+        if (sel.motion && ((vs && shader_patches.Contains(vs->pgm_hash)) ||
+                           (fs && shader_patches.Contains(fs->pgm_hash)))) {
+            sel.motion = false;
+        }
         if (sel.motion && !RefreshGraphicsStages(sel)) {
             return false;
         }
@@ -1195,10 +1204,9 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
 
     vk::ShaderModule module;
 
-    auto patch = GetShaderPatch(info.pgm_hash, info.hw_stage, perm_idx, "spv");
-    const bool is_patched = patch && EmulatorSettings.IsPatchShaders();
+    const auto patch = GetShaderPatch(info.pgm_hash, info.hw_stage, perm_idx, spv);
+    const bool is_patched = patch.has_value();
     if (is_patched) {
-        LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
         module = CompileSPV(*patch, instance.GetDevice());
     } else {
         module = CompileSPV(spv, instance.GetDevice());
@@ -1424,23 +1432,34 @@ void PipelineCache::DumpShader(std::span<const u32> code, u64 hash, Shader::HwSt
     file.WriteSpan(code);
 }
 
-std::optional<std::vector<u32>> PipelineCache::GetShaderPatch(u64 hash, Shader::HwStage stage,
-                                                              size_t perm_idx,
-                                                              std::string_view ext) {
-
-    using namespace Common::FS;
-    const auto patch_dir = GetUserPath(PathType::ShaderDir) / "patch";
-    if (!std::filesystem::exists(patch_dir)) {
-        std::filesystem::create_directories(patch_dir);
-    }
-    const auto filename = fmt::format("{}.{}", GetShaderName(stage, hash, perm_idx), ext);
-    const auto filepath = patch_dir / filename;
-    if (!std::filesystem::exists(filepath)) {
+std::optional<std::vector<u32>> PipelineCache::GetShaderPatch(
+    u64 hash, Shader::HwStage stage, size_t perm_idx, std::span<const u32> generated) const {
+    if (!shader_patches.Contains(hash)) {
         return {};
     }
-    const auto file = IOFile{patch_dir / filename, FileAccessMode::Read};
-    std::vector<u32> code(file.GetSize() / sizeof(u32));
-    file.Read(code);
-    return code;
+    const auto candidates = shader_patches.Candidates(GetShaderName(stage, hash), perm_idx);
+    for (const auto& [permutation, path] : candidates) {
+        const Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read};
+        if (!file.IsOpen()) {
+            continue;
+        }
+        std::vector<u32> code(file.GetSize() / sizeof(u32));
+        file.Read(code);
+        if (!code.empty() && ShaderPatch::Fits(code, generated)) {
+            LOG_INFO(Loader, "Loaded patch {} for {} shader {:#x}, permutation {}", permutation,
+                     stage, hash, perm_idx);
+            return code;
+        }
+    }
+    if (!candidates.empty()) {
+        LOG_WARNING(Loader, "No patch fits {} shader {:#x}, permutation {}", stage, hash, perm_idx);
+    }
+    return {};
+}
+
+vk::ShaderModule PipelineCache::CompileStored(std::span<const u32> spv, u64 hash,
+                                              Shader::HwStage stage, size_t perm_idx) const {
+    const auto patch = GetShaderPatch(hash, stage, perm_idx, spv);
+    return CompileSPV(patch ? std::span<const u32>{*patch} : spv, instance.GetDevice());
 }
 } // namespace Vulkan
