@@ -1,7 +1,10 @@
 # Mod files for the Godzilla Mod Hub
 
-Mod files for the Godzilla Mod Hub. This is not an emulator build.
+Testing copies, shared unchanged with the author's okay. They will be replaced by the author's own downloads once those are up. Both mods are by **zachrimosa_dies_illa** (Discord).
 
-**Kaiju Skin Select 1.9.4 (shadPS4 edition)** by zachrimosa_dies_illa (Discord). Shared unchanged, exactly as downloaded, as its README asks. It contains no game files; its setup uses your own copy of the game. Full credits are in the README inside the zip, including Jeto (custom character method), Observer (online build) and eArmada8 / uyjulian (file reader).
+| File | SHA-256 |
+|---|---|
+| Kaiju_Skin_Select_shadPS4_1.9.4.zip | `5c6fedb766088facff9618d7a0089d93aa6c846c1c5f0f4783e348ca1bf4cdae` |
+| OfflineVersus_0.3_shadPS4.zip | `756f188eae1c9621331429f833669bcb0923c8643244a0f4f6d3845c9ebacc3e` |
 
-SHA-256: `5c6fedb766088facff9618d7a0089d93aa6c846c1c5f0f4783e348ca1bf4cdae`
+Full credits for Kaiju Skin Select are in the README inside its zip, including Jeto (custom character method), Observer (online build) and eArmada8 / uyjulian (file reader).
