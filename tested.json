@@ -1,0 +1,27 @@
+{
+ "about": "Versions that were tested with the Godzilla Mod Hub (0.24.0 or newer reads this when it opens)",
+ "kss": {
+  "latest": "1.9.6",
+  "file": "Kaiju_Skin_Select_shadPS4_1.9.6.zip",
+  "url": "https://github.com/zachrimosa/Kaiju-Skin-Select/releases/download/v1.9.6/Kaiju_Skin_Select_shadPS4_1.9.6.zip",
+  "sha256": "add00cce640d464c65e0ecf0a2e03aadaaf8f11bba391180dba58c3dc78733b4"
+ },
+ "ov": {
+  "latest": "0.35",
+  "file": "OfflineVersus_0.35_shadPS4.zip",
+  "url": "https://github.com/zachrimosa/Offline-Versus/releases/download/v0.35/OfflineVersus_0.35_shadPS4.zip",
+  "sha256": "5c13e32317a6e64b082c09e7958d8935ebabdcb13b44f743961b893a84173295",
+  "ids": {
+   "811f0ab16d18f26c131ed912f940a822b35b2182": "0.3",
+   "9a748f90b032060c1947207bb0b53b0c4793c6b4": "0.3",
+   "b40f7aae596a72d1cade3f9ceb916c47ccd99c85": "0.3",
+   "e892474c9aaa4a888370f412af489a690d8404c1": "0.35",
+   "3395fe750b5a3feda176e1185551318b7c50728e": "0.35"
+  }
+ },
+ "collection": {
+  "link": "collection_1.9.6.json",
+  "zip": "Kaiju_Collection_for_KSS_1.9.6",
+  "mark": 24314400
+ }
+}
