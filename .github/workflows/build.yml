@@ -237,7 +237,7 @@ jobs:
     - name: Publish
       env:
         TOKEN: ${{ github.token }}
-      run: bash .github/workflows/scripts/publish_windows.sh package "${{ needs.get-info.outputs.fullhash }}" "${{ github.ref_name }}" "https://x-access-token:$TOKEN@github.com/${{ github.repository }}"
+      run: bash .github/workflows/scripts/publish_build.sh windows package "${{ needs.get-info.outputs.fullhash }}" "${{ github.ref_name }}" "https://x-access-token:$TOKEN@github.com/${{ github.repository }}"
 
   macos-sdl:
     # GitHub cancels a job that finds no free Mac within 15 minutes; the retries below then ask again.
@@ -345,6 +345,25 @@ jobs:
     needs: [get-info, macos-check-2]
     steps: *macos-steps
 
+  publish-mac:
+    if: ${{ always() && github.ref == 'refs/heads/net-latency' && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && (needs.macos-sdl.result == 'success' || needs.macos-sdl-retry.result == 'success' || needs.macos-sdl-retry-2.result == 'success') }}
+    needs: [get-info, macos-sdl, macos-sdl-retry, macos-sdl-retry-2]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8
+      with:
+        name: shadps4-macos-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: package
+    - name: Publish
+      env:
+        TOKEN: ${{ github.token }}
+      run: bash .github/workflows/scripts/publish_build.sh mac package "${{ needs.get-info.outputs.fullhash }}" "${{ github.ref_name }}" "https://x-access-token:$TOKEN@github.com/${{ github.repository }}"
+
   linux-sdl:
     if: ${{ !inputs.only_macos }}
     runs-on: ubuntu-24.04
@@ -409,6 +428,25 @@ jobs:
       with:
         name: shadps4-linux-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
         path: Shadps4-sdl.AppImage
+
+  publish-linux:
+    if: github.ref == 'refs/heads/net-latency' && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && !inputs.only_macos
+    needs: [get-info, linux-sdl]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@v8
+      with:
+        name: shadps4-linux-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: package
+    - name: Publish
+      env:
+        TOKEN: ${{ github.token }}
+      run: bash .github/workflows/scripts/publish_build.sh linux package "${{ needs.get-info.outputs.fullhash }}" "${{ github.ref_name }}" "https://x-access-token:$TOKEN@github.com/${{ github.repository }}"
 
   linux-sdl-gcc:
     if: ${{ !inputs.only_macos }}
