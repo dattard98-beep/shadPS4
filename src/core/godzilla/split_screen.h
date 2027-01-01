@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Godzilla PS4: local two-player split screen, on top of the Offline Versus patch (0.2, by
+// Godzilla PS4: local two-player split screen, on top of the Offline Versus patch (0.2 or newer, by
 // zachrimosa_dies_illa), which this file needs and does not contain.
 //
 // The game already reads four controllers, and every kaiju reads the one with its own player
