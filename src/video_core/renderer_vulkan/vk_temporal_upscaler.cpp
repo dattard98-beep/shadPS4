@@ -1229,6 +1229,31 @@ void TemporalUpscaler::Run() {
         if (MtSettings::Get().upscaler != MtSettings::UpscalerTaa) {
             ExtraSharpen(cmdbuf, vk::Image(output_image), false, ow, oh);
         }
+        // MT_DUMP_TRIGGER, as in RunScaled: what the upscaler was given here and what it made of
+        // it, before the result is written back. Godzilla's battles at 1080p come this way.
+        if (const int dump = DumpFrame(); dump >= 0) {
+            DumpImages(instance, scheduler, cmdbuf, dump,
+                       {{input_color, w, h, hdr ? 8u : 4u, "input", hdr ? "rgba16f" : "rgba"},
+                        {vk::Image(motion_image), w, h, 4, "motion", "rg16f"},
+                        {vk::Image(output_image), ow, oh, 8, "output", "rgba16f"}});
+            if (depth_format == vk::Format::eD32Sfloat ||
+                depth_format == vk::Format::eD32SfloatS8Uint) {
+                DumpImages(instance, scheduler, cmdbuf, dump,
+                           {{input_depth, w, h, 4, "depth", "f32",
+                             vk::ImageAspectFlagBits::eDepth}});
+            }
+            if (has_reactive) {
+                DumpImages(instance, scheduler, cmdbuf, dump,
+                           {{vk::Image(reactive_image), w, h, 1, "reactive", "r8"}});
+            }
+            if (const auto object = camera_motion.ObjectMotionImage(w, h); object) {
+                DumpImages(instance, scheduler, cmdbuf, dump,
+                           {{object, w, h, 16, "objects", "rgba32f"}});
+            }
+            LOG_INFO(Render_Vulkan,
+                     "Upscaler dump: frame {}, {}x{} to {}x{}, jitter {} {}, {} ms, reactive {}",
+                     dump, w, h, ow, oh, jitter[0], jitter[1], frame_ms, has_reactive);
+        }
         // The result replaces the scene color's RGB (its alpha carries data for the post).
         own_barrier(vk::Image(output_image), vk::ImageLayout::eGeneral, all, rw,
                     vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
