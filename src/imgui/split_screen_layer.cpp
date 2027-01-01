@@ -188,7 +188,13 @@ void DrawScore(const Prompt& prompt) {
     if (Begin("##destruction_score", nullptr, Flags)) {
         const float scale = screen.y / 1080.0f;
         SetWindowFontScale(3.0f * scale);
-        Centered(prompt.defeated ? "DEFEATED" : "TIME UP", prompt.defeated ? Red : White, width);
+        Centered(prompt.defeated  ? "DEFEATED"
+                 : prompt.cleared ? "ALL DESTROYED!"
+                                  : "TIME UP",
+                 prompt.defeated  ? Red
+                 : prompt.cleared ? Gold
+                                  : White,
+                 width);
         SetWindowFontScale(1.4f * scale);
         char clock[16];
         Clock(clock, sizeof(clock), prompt.seconds);
@@ -201,6 +207,12 @@ void DrawScore(const Prompt& prompt) {
         Centered(line, Gold, width);
         snprintf(line, sizeof(line), "%u points", prompt.points);
         Centered(line, Gold, width);
+        if (prompt.cleared) {
+            char left[16];
+            Clock(left, sizeof(left), prompt.left);
+            snprintf(line, sizeof(line), "%s left", left);
+            Centered(line, White, width);
+        }
         SetWindowFontScale(1.6f * scale);
         Spacing();
         if (prompt.new_best) {

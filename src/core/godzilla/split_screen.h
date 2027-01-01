@@ -16,8 +16,8 @@
 //
 // The VS MODE menu gets a "Split Screen" row under Offline Versus' own. Both players join there
 // with their accept button. Player 1 then chooses the stage and a kaiju, player 2 a kaiju with the
-// second controller, and the battle starts. After it the winner is named and the stage list opens
-// again. These are Offline Versus' screens, in its King of the Monsters mode.
+// second controller, and the battle starts. After it the winner is named and the VS MODE
+// menu is back. These are Offline Versus' screens, in its King of the Monsters mode.
 //
 // Under it the menu gets a "Destruction" row: one player, a stage and a kaiju chosen on the same
 // screens, no opponent, and a time limit (easy 5:00, medium 3:30, hard 2:30) to destroy as much of
@@ -67,6 +67,8 @@ struct Prompt {
     float percent = 0.0f; // of the buildings, destroyed
     u32 points = 0;
     bool defeated = false; // the run ended with the kaiju, not with the time
+    bool cleared = false;  // the run ended with nothing left to destroy
+    float left = 0.0f;     // seconds left at its end
     bool new_best = false;
     bool has_best = false;
     float best_percent = 0.0f;

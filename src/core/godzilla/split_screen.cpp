@@ -12,6 +12,8 @@
 #include <initializer_list>
 #include <limits>
 #include <mutex>
+#include <sstream>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -80,6 +82,7 @@ constexpr u64 FighterMarker = 0xc4;         // where the gauges mark it, -960 to
 constexpr u64 StageArea = Fighters + 0x3f0; // and its variant, 32 bits each
 constexpr u64 BuildingsAtStart = Fighters + 0x408;
 constexpr u64 BuildingsLeft = Fighters + 0x424;
+constexpr u64 GeneratorsLeft = Fighters + 0x434; // what God of Destruction's rules count
 
 // Offsets in the rules of a battle.
 constexpr u64 RulesWon = 0x9a4;
@@ -202,7 +205,9 @@ struct Run {
     std::chrono::steady_clock::time_point last;
     u32 points = 0;
     float percent = 0.0f;
+    s32 generators = 0; // the most the stage had
     // After it
+    bool cleared = false; // nothing was left to destroy
     bool defeated = false;
     bool new_best = false;
     bool has_best = false;
@@ -250,11 +255,18 @@ bool SoloMatch() {
            At<u8>(OfflineVersusMatch) != 0;
 }
 
-float DestroyedPercent() {
-    const s32 all = At<s32>(BuildingsAtStart);
-    const s32 left = At<s32>(BuildingsLeft);
-    if (all <= 0) {
-        return 0.0f;
+// Of the buildings and the generators of the stage. Sets `all_gone` when none is left.
+float DestroyedPercent(bool* all_gone = nullptr) {
+    const s32 buildings = At<s32>(BuildingsAtStart);
+    const s32 generators_left = std::max(At<s32>(GeneratorsLeft), 0);
+    g_run.generators = std::max(g_run.generators, generators_left);
+    const s32 all = std::max(buildings, 0) + g_run.generators;
+    const s32 left = std::max(At<s32>(BuildingsLeft), 0) + generators_left;
+    if (buildings <= 0 || all <= 0) {
+        return 0.0f; // not counted yet
+    }
+    if (all_gone) {
+        *all_gone = left <= 0;
     }
     return std::clamp(100.0f * float(all - left) / float(all), 0.0f, 100.0f);
 }
@@ -268,15 +280,23 @@ void KeepScore() {
     struct Entry {
         u32 stage, tier, points;
         float percent;
+        float left; // seconds left when all was destroyed, else 0
     };
     std::vector<Entry> entries;
     {
+        // A line of an older build has no time.
         std::ifstream file{ScoresFile()};
-        Entry entry{};
-        while (file >> entry.stage >> entry.tier >> entry.percent >> entry.points) {
-            entries.push_back(entry);
+        std::string line;
+        while (std::getline(file, line)) {
+            std::istringstream words{line};
+            Entry entry{};
+            if (words >> entry.stage >> entry.tier >> entry.percent >> entry.points) {
+                words >> entry.left;
+                entries.push_back(entry);
+            }
         }
     }
+    const float left = g_run.cleared ? float(g_run.left) : 0.0f;
     const u32 stage = At<u32>(StageArea) * 10 + At<u32>(StageArea + 4);
     const auto old = std::ranges::find_if(
         entries, [&](const Entry& entry) { return entry.stage == stage && entry.tier == g_tier; });
@@ -285,21 +305,24 @@ void KeepScore() {
         g_run.best_percent = old->percent;
         g_run.best_points = old->points;
     }
+    // More destroyed is better; with all destroyed, more time left; then the points.
     g_run.new_best = !g_run.has_best || g_run.percent > old->percent ||
-                     (g_run.percent == old->percent && g_run.points > old->points);
+                     (g_run.percent == old->percent &&
+                      (left > old->left || (left == old->left && g_run.points > old->points)));
     if (!g_run.new_best) {
         return;
     }
     if (g_run.has_best) {
         old->percent = g_run.percent;
         old->points = g_run.points;
+        old->left = left;
     } else {
-        entries.push_back({stage, g_tier, g_run.points, g_run.percent});
+        entries.push_back({stage, g_tier, g_run.points, g_run.percent, left});
     }
     std::ofstream file{ScoresFile(), std::ios::trunc};
     for (const Entry& entry : entries) {
         file << entry.stage << ' ' << entry.tier << ' ' << entry.percent << ' ' << entry.points
-             << '\n';
+             << ' ' << entry.left << '\n';
     }
 }
 
@@ -462,6 +485,8 @@ void ShowPrompt(Prompt::Kind kind) {
     g_prompt.percent = g_run.percent;
     g_prompt.points = g_run.points;
     g_prompt.defeated = g_run.defeated;
+    g_prompt.cleared = g_run.cleared;
+    g_prompt.left = float(g_run.left);
     g_prompt.new_best = g_run.new_best;
     g_prompt.has_best = g_run.has_best;
     g_prompt.best_percent = g_run.best_percent;
@@ -689,14 +714,16 @@ PS4_SYSV_ABI void OnBattleOver(u64 battle, u32 phase) {
         // Destruction: the time is up, or the kaiju is down.
         g_run.on = false;
         g_run.percent = DestroyedPercent();
-        g_run.defeated = !g_run.timed_out;
+        g_run.defeated = !g_run.timed_out && !g_run.cleared;
         KeepScore();
         g_result_steps = ScoreSteps;
         g_result_shown = 0;
         Field<u32>(battle, BattlePhase) = PhaseLeave;
         LOG_INFO(Core, "Godzilla destruction: over ({}), {:.1f} percent, {} points{}",
-                 g_run.defeated ? "defeated" : "time up", g_run.percent, g_run.points,
-                 g_run.new_best ? ", the best so far" : "");
+                 g_run.defeated  ? "defeated"
+                 : g_run.cleared ? "all destroyed"
+                                 : "time up",
+                 g_run.percent, g_run.points, g_run.new_best ? ", the best so far" : "");
         return;
     }
     if (g_session != Session::Joined || At<u8>(OfflineVersusMatch) == 0) {
@@ -731,7 +758,11 @@ PS4_SYSV_ABI bool OnLeaveBattle() {
 // In place of "load the main menu" after a battle. Gives the number of the menu.
 PS4_SYSV_ABI u32 OnNextMenu() {
     const bool ours = g_session == Session::Joined && At<s32>(Online) == 0;
-    g_next_round = ours;
+    // Back to the VS MODE menu, where the session is over: the rows are chosen anew.
+    g_next_round = false;
+    if (ours) {
+        g_session = Session::None;
+    }
     // Also when the battle was left from its pause menu.
     g_run.on = false;
     return Guest<PS4_SYSV_ABI u32 (*)()>(ours ? ToVsMenu : ToMainMenu)();
@@ -845,22 +876,27 @@ PS4_SYSV_ABI u64 OnRules(u64 rules, float step) {
     const auto now = std::chrono::steady_clock::now();
     const double passed = std::min(std::chrono::duration<double>(now - g_run.last).count(), 0.1);
     g_run.last = now;
+    bool all_gone = false;
+    g_run.percent = DestroyedPercent(&all_gone);
     if (Field<u32>(rules, RulesWon) == 0 && Field<u32>(rules, RulesLost) == 0) {
         g_run.left -= passed;
-        if (g_run.left <= 0.0) {
+        if (all_gone) {
+            g_run.cleared = true; // with time to spare
+            Field<u32>(rules, RulesWon) = 1;
+        } else if (g_run.left <= 0.0) {
             g_run.left = 0.0;
             g_run.timed_out = true;
             Field<u32>(rules, RulesWon) = 1; // the battle ends as one that was won
         }
     }
-    g_run.percent = DestroyedPercent();
     ShowPrompt(Prompt::Kind::Run);
     return result;
 }
 
 // In place of the two jumps to "a building went down".
 PS4_SYSV_ABI u64 OnDestroyed(u64 kind, u64 b, u64 c, u64 d) {
-    if (g_run.on && !g_run.timed_out && u32(kind) >= 1 && u32(kind) <= PointsOfKind.size()) {
+    if (g_run.on && !g_run.timed_out && !g_run.cleared && u32(kind) >= 1 &&
+        u32(kind) <= PointsOfKind.size()) {
         g_run.points += PointsOfKind[u32(kind) - 1];
     }
     return Guest<PS4_SYSV_ABI u64 (*)(u64, u64, u64, u64)>(ObjectDestroyed)(kind, b, c, d);
