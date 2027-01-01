@@ -132,6 +132,32 @@ void DrawTier(const Prompt& prompt) {
     End();
 }
 
+// Destruction: over the list of kaiju while the opponent that is not used is picked.
+void DrawStarting(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    SetNextWindowPos({0.0f, 0.0f});
+    SetNextWindowSize(screen);
+    SetNextWindowBgAlpha(1.0f);
+    PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.0f, 0.0f, 0.0f, 1.0f});
+    PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    if (Begin("##destruction_starting", nullptr, Flags & ~ImGuiWindowFlags_AlwaysAutoResize)) {
+        const float scale = screen.y / 1080.0f;
+        char clock[16];
+        Clock(clock, sizeof(clock), prompt.seconds);
+        char line[64];
+        snprintf(line, sizeof(line), "%s  %s", TierNames[prompt.tier % 3], clock);
+        SetCursorPosY(screen.y * 0.42f);
+        SetWindowFontScale(3.0f * scale);
+        Centered("DESTRUCTION", White, screen.x);
+        SetWindowFontScale(1.8f * scale);
+        Centered(line, Gold, screen.x);
+    }
+    End();
+    PopStyleVar(2);
+    PopStyleColor();
+}
+
 // Destruction: the time left and the score, while the battle runs.
 void DrawRun(const Prompt& prompt) {
     const ImVec2 screen = GetIO().DisplaySize;
@@ -207,6 +233,8 @@ public:
             DrawRun(prompt);
         } else if (prompt.kind == Prompt::Kind::Score) {
             DrawScore(prompt);
+        } else if (prompt.kind == Prompt::Kind::Starting) {
+            DrawStarting(prompt);
         } else if (prompt.kind == Prompt::Kind::Result) {
             DrawResult(prompt);
         } else if (prompt.kind != Prompt::Kind::None) {

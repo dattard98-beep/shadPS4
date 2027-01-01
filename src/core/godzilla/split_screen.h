@@ -46,13 +46,14 @@ enum class Layout {
 struct Prompt {
     enum class Kind {
         None,
-        Join,   // waiting for both players
-        Stage,  // player 1 chooses the stage
-        Pick,   // whose turn it is in the kaiju list
-        Result, // who won
-        Tier,   // Destruction: how much time
-        Run,    // Destruction: the time left and the score, in the battle
-        Score,  // Destruction: how it went
+        Join,     // waiting for both players
+        Stage,    // player 1 chooses the stage
+        Pick,     // whose turn it is in the kaiju list
+        Result,   // who won
+        Tier,     // Destruction: how much time
+        Run,      // Destruction: the time left and the score, in the battle
+        Score,    // Destruction: how it went
+        Starting, // Destruction: the kaiju is picked, the battle is about to load
     };
     Kind kind = Kind::None;
     bool joined[2]{};

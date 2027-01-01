@@ -131,8 +131,9 @@ constexpr u32 UpButton = 0x10;
 constexpr u32 RightButton = 0x20;
 constexpr u32 DownButton = 0x40;
 constexpr u32 LeftButton = 0x80;
-constexpr u32 ScoreSteps = 60 * 60; // how long a Destruction run's score stays without a button
-constexpr u32 AutoPickEvery = 8;    // frames between the presses that pick the unused kaiju
+constexpr u32 ScoreSteps = 60 * 60;  // how long a Destruction run's score stays without a button
+constexpr u32 AutoPickEvery = 4;     // frames between the presses that pick the unused kaiju
+constexpr u32 AutoPickCovered = 240; // frames the list is covered while that happens
 // Points for a building by its kind: the game's four sizes, then its special ones.
 constexpr std::array<u32, 7> PointsOfKind{100, 200, 400, 1000, 1000, 1000, 1000};
 constexpr u32 JoinedFrames = 30;
@@ -209,8 +210,6 @@ struct Run {
     u32 best_points = 0;
 };
 Run g_run;
-u32 g_rival = 0;      // the fighter that was not created; 0: none
-u16 g_rival_kind = 0; // what it is, to put it back
 
 std::mutex g_prompt_mutex;
 Prompt g_prompt;
@@ -249,14 +248,6 @@ bool Wanted() {
 bool SoloMatch() {
     return g_destruction && g_solo && g_session == Session::Joined && At<s32>(Online) == 0 &&
            At<u8>(OfflineVersusMatch) != 0;
-}
-
-// The fighter a Destruction run left out is in the game's list again.
-void RestoreRival() {
-    if (g_rival != 0) {
-        At<u16>(Fighters + u64(g_rival) * FighterBytes) = g_rival_kind;
-        g_rival = 0;
-    }
 }
 
 float DestroyedPercent() {
@@ -651,6 +642,9 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
     g_next_round = true;
     const u16 state = Field<u16>(menu, MenuState);
     const u8 picks = At<u8>(OfflineVersusPicks);
+    if (picks == 0) {
+        g_auto_frames = 0;
+    }
     if (picks >= 2) {
         // Both have their kaiju.
         Field<u32>(menu, MenuPressed) = StartButton;
@@ -659,8 +653,9 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
     } else if (g_solo && picks == 1) {
         // Destruction: Offline Versus wants an opponent, who is not created. Take the kaiju the
         // list stands on, and the first of its variants if it asks.
+        ++g_auto_frames;
         const bool press =
-            Field<u16>(menu, MenuPhase) == PhaseOpen && ++g_auto_frames % AutoPickEvery == 0;
+            Field<u16>(menu, MenuPhase) == PhaseOpen && g_auto_frames % AutoPickEvery == 0;
         Field<u32>(menu, MenuPressed) = press ? At<u32>(AcceptButton) : 0;
         Field<u32>(menu, MenuHeld) = 0;
         Field<u32>(menu, MenuRepeat) = 0;
@@ -670,8 +665,14 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
         LOG_INFO(Core, "Godzilla split screen: {} kaiju picked", picks);
     }
     // The list of kaiju and those of a kaiju's variants.
-    if (Field<u16>(menu, MenuPhase) == PhaseOpen && picks < (g_solo ? 1 : 2) &&
-        (state < 0x60 || (state >= 0x80 && state < 0xa0))) {
+    if (g_solo && picks >= 1) {
+        // Destruction: the list of the opponent is not for the player. Should the pick not go
+        // through, the list shows again, for the player to pick any kaiju.
+        if (g_auto_frames < AutoPickCovered) {
+            ShowPrompt(Prompt::Kind::Starting);
+        }
+    } else if (Field<u16>(menu, MenuPhase) == PhaseOpen && picks < 2 &&
+               (state < 0x60 || (state >= 0x80 && state < 0xa0))) {
         ShowPrompt(Prompt::Kind::Pick);
     }
 }
@@ -687,7 +688,6 @@ PS4_SYSV_ABI void OnBattleOver(u64 battle, u32 phase) {
     if (g_run.on) {
         // Destruction: the time is up, or the kaiju is down.
         g_run.on = false;
-        RestoreRival();
         g_run.percent = DestroyedPercent();
         g_run.defeated = !g_run.timed_out;
         KeepScore();
@@ -734,7 +734,6 @@ PS4_SYSV_ABI u32 OnNextMenu() {
     g_next_round = ours;
     // Also when the battle was left from its pause menu.
     g_run.on = false;
-    RestoreRival();
     return Guest<PS4_SYSV_ABI u32 (*)()>(ours ? ToVsMenu : ToMainMenu)();
 }
 
@@ -820,16 +819,13 @@ PS4_SYSV_ABI void OnMap(u64 gauges) {
 }
 
 // In place of the battle's "create the kaiju of fighter 1", in the game's King of Kaiju mode, which
-// Offline Versus uses. A fighter of kind 0 is one the game does not create either.
+// Offline Versus uses. The fighter stays in the game's list as it is: Offline Versus (0.35) counts
+// a fighter of kind 0 as beaten, which ended the run at once, and waits for one that is not there
+// yet.
 PS4_SYSV_ABI void OnSpawnRival(u32 fighter) {
     if (SoloMatch() && fighter != 0 && fighter < 4) {
-        RestoreRival();
-        u16& kind = At<u16>(Fighters + u64(fighter) * FighterBytes);
-        g_rival = fighter;
-        g_rival_kind = kind;
-        kind = 0;
-        LOG_INFO(Core, "Godzilla destruction: no opponent (fighter {} of kind {} is left out)",
-                 fighter, g_rival_kind);
+        LOG_INFO(Core, "Godzilla destruction: no opponent (fighter {} of kind {} is not created)",
+                 fighter, At<u16>(Fighters + u64(fighter) * FighterBytes));
         return;
     }
     Guest<PS4_SYSV_ABI void (*)(u32)>(SpawnKaiju)(fighter);
