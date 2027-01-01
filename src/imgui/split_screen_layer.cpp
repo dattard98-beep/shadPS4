@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdio>
 
 #include <imgui.h>
 
@@ -60,9 +61,10 @@ void DrawJoin(const Prompt& prompt) {
 void DrawPick(const Prompt& prompt) {
     const ImVec2 screen = GetIO().DisplaySize;
     const int player = prompt.kind == Prompt::Kind::Pick && prompt.picks == 1 ? 1 : 0;
-    const char* text = "PLAYER 1: choose your kaiju";
+    const char* text =
+        prompt.solo ? "DESTRUCTION: choose your kaiju" : "PLAYER 1: choose your kaiju";
     if (prompt.kind == Prompt::Kind::Stage) {
-        text = "PLAYER 1: choose the map";
+        text = prompt.solo ? "DESTRUCTION: choose the map" : "PLAYER 1: choose the map";
     } else if (prompt.picks == 1) {
         text = "PLAYER 2: choose your kaiju";
     }
@@ -90,6 +92,106 @@ void DrawResult(const Prompt& prompt) {
     End();
 }
 
+constexpr ImVec4 White{1.0f, 1.0f, 1.0f, 1.0f};
+constexpr ImVec4 Gold{1.00f, 0.82f, 0.30f, 1.0f};
+constexpr ImVec4 Red{1.00f, 0.40f, 0.35f, 1.0f};
+constexpr const char* TierNames[3]{"EASY", "MEDIUM", "HARD"};
+
+void Clock(char* text, size_t size, float seconds) {
+    const int whole = std::max(0, static_cast<int>(seconds + 0.999f));
+    snprintf(text, size, "%d:%02d", whole / 60, whole % 60);
+}
+
+// Destruction: how much time, before the stage list.
+void DrawTier(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    const float width = std::min(screen.x * 0.6f, screen.y * 0.95f);
+    SetNextWindowPos({screen.x * 0.5f, screen.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+    SetNextWindowSizeConstraints({width, 0.0f}, {width, screen.y});
+    SetNextWindowBgAlpha(0.88f);
+    if (Begin("##destruction_tier", nullptr, Flags)) {
+        const float scale = screen.y / 1080.0f;
+        SetWindowFontScale(2.6f * scale);
+        Centered("DESTRUCTION", White, width);
+        SetWindowFontScale(1.4f * scale);
+        Centered("Destroy as much of the map as you can before the time is up.", Dim, width);
+        Spacing();
+        SetWindowFontScale(1.9f * scale);
+        for (u32 tier = 0; tier < 3; ++tier) {
+            char clock[16];
+            Clock(clock, sizeof(clock), Core::Godzilla::SplitScreen::TierSeconds[tier]);
+            char line[64];
+            snprintf(line, sizeof(line), "%s %-6s   %s %s", tier == prompt.tier ? ">" : " ",
+                     TierNames[tier], clock, tier == prompt.tier ? "<" : " ");
+            Centered(line, tier == prompt.tier ? Gold : Dim, width);
+        }
+        SetWindowFontScale(1.3f * scale);
+        Spacing();
+        Centered("D-pad: choose     X: go on     Circle: back", Dim, width);
+    }
+    End();
+}
+
+// Destruction: the time left and the score, while the battle runs.
+void DrawRun(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    SetNextWindowPos({screen.x * 0.5f, screen.y * 0.02f}, ImGuiCond_Always, {0.5f, 0.0f});
+    SetNextWindowBgAlpha(0.55f);
+    if (Begin("##destruction_run", nullptr, Flags)) {
+        const float scale = screen.y / 1080.0f;
+        char clock[16];
+        Clock(clock, sizeof(clock), prompt.seconds);
+        SetWindowFontScale(3.0f * scale);
+        const float width = GetWindowSize().x;
+        Centered(clock, prompt.seconds <= 10.0f ? Red : White, width);
+        SetWindowFontScale(1.5f * scale);
+        char line[64];
+        snprintf(line, sizeof(line), "%.1f%% destroyed     %u pts", prompt.percent, prompt.points);
+        TextColored(Gold, "%s", line);
+    }
+    End();
+}
+
+// Destruction: how the run went.
+void DrawScore(const Prompt& prompt) {
+    const ImVec2 screen = GetIO().DisplaySize;
+    const float width = std::min(screen.x * 0.6f, screen.y * 0.95f);
+    SetNextWindowPos({screen.x * 0.5f, screen.y * 0.45f}, ImGuiCond_Always, {0.5f, 0.5f});
+    SetNextWindowSizeConstraints({width, 0.0f}, {width, screen.y});
+    SetNextWindowBgAlpha(0.88f);
+    if (Begin("##destruction_score", nullptr, Flags)) {
+        const float scale = screen.y / 1080.0f;
+        SetWindowFontScale(3.0f * scale);
+        Centered(prompt.defeated ? "DEFEATED" : "TIME UP", prompt.defeated ? Red : White, width);
+        SetWindowFontScale(1.4f * scale);
+        char clock[16];
+        Clock(clock, sizeof(clock), prompt.seconds);
+        char line[96];
+        snprintf(line, sizeof(line), "DESTRUCTION  -  %s  %s", TierNames[prompt.tier % 3], clock);
+        Centered(line, Dim, width);
+        Spacing();
+        SetWindowFontScale(2.4f * scale);
+        snprintf(line, sizeof(line), "%.1f%% destroyed", prompt.percent);
+        Centered(line, Gold, width);
+        snprintf(line, sizeof(line), "%u points", prompt.points);
+        Centered(line, Gold, width);
+        SetWindowFontScale(1.6f * scale);
+        Spacing();
+        if (prompt.new_best) {
+            Centered("NEW BEST for this map!", White, width);
+        }
+        if (prompt.has_best) {
+            snprintf(line, sizeof(line), "%s best: %.1f%%, %u points",
+                     prompt.new_best ? "Old" : "Your", prompt.best_percent, prompt.best_points);
+            Centered(line, Dim, width);
+        }
+        SetWindowFontScale(1.3f * scale);
+        Spacing();
+        Centered("X: go on", Dim, width);
+    }
+    End();
+}
+
 class PromptLayer final : public Layer {
 public:
     void Draw() override {
@@ -99,6 +201,12 @@ public:
         const Prompt prompt = Core::Godzilla::SplitScreen::GetPrompt();
         if (prompt.kind == Prompt::Kind::Join) {
             DrawJoin(prompt);
+        } else if (prompt.kind == Prompt::Kind::Tier) {
+            DrawTier(prompt);
+        } else if (prompt.kind == Prompt::Kind::Run) {
+            DrawRun(prompt);
+        } else if (prompt.kind == Prompt::Kind::Score) {
+            DrawScore(prompt);
         } else if (prompt.kind == Prompt::Kind::Result) {
             DrawResult(prompt);
         } else if (prompt.kind != Prompt::Kind::None) {

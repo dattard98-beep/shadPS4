@@ -19,6 +19,11 @@
 // second controller, and the battle starts. After it the winner is named and the stage list opens
 // again. These are Offline Versus' screens, in its King of the Monsters mode.
 //
+// Under it the menu gets a "Destruction" row: one player, a stage and a kaiju chosen on the same
+// screens, no opponent, and a time limit (easy 5:00, medium 3:30, hard 2:30) to destroy as much of
+// the stage as possible. The overlay shows the time, the share of the buildings destroyed and
+// points for them; the best of each stage and tier are kept in destruction_scores.txt.
+//
 // Set GZ_SPLIT=0 to switch it off, GZ_SPLIT=box for two uncropped 16:9 pictures.
 
 #pragma once
@@ -45,13 +50,30 @@ struct Prompt {
         Stage,  // player 1 chooses the stage
         Pick,   // whose turn it is in the kaiju list
         Result, // who won
+        Tier,   // Destruction: how much time
+        Run,    // Destruction: the time left and the score, in the battle
+        Score,  // Destruction: how it went
     };
     Kind kind = Kind::None;
     bool joined[2]{};
     bool controller2 = false;
     u32 picks = 0;  // kaiju picked so far
     u32 winner = 0; // 1 or 2; 0: a draw
+    // Destruction
+    bool solo = false;
+    u32 tier = 0;         // 0: easy, 1: medium, 2: hard
+    float seconds = 0.0f; // left; for Tier and Score: what the tier gives
+    float percent = 0.0f; // of the buildings, destroyed
+    u32 points = 0;
+    bool defeated = false; // the run ended with the kaiju, not with the time
+    bool new_best = false;
+    bool has_best = false;
+    float best_percent = 0.0f;
+    u32 best_points = 0;
 };
+
+// Destruction: the seconds of its three tiers.
+constexpr float TierSeconds[3]{300.0f, 210.0f, 150.0f};
 
 Prompt GetPrompt();
 
@@ -63,6 +85,9 @@ s32 DrawnView();
 
 // Off until Apply has hooked the game.
 Layout GetLayout();
+
+// The VS MODE menu has a "Destruction" row under "Split Screen".
+bool HasDestructionRow();
 
 // Hooks the game's code (version 01.01). False, with nothing changed, if any of it is not as
 // expected.

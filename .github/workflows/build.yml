@@ -221,7 +221,7 @@ jobs:
 
   # The Godzilla Mod Hub downloads this build without a GitHub login.
   publish-windows:
-    if: github.ref == 'refs/heads/net-latency' && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && !inputs.only_macos
+    if: (github.ref == 'refs/heads/net-latency' || github.ref == 'refs/heads/net-latency-beta') && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && !inputs.only_macos
     needs: [get-info, windows-sdl]
     runs-on: ubuntu-latest
     permissions:
@@ -346,7 +346,7 @@ jobs:
     steps: *macos-steps
 
   publish-mac:
-    if: ${{ always() && github.ref == 'refs/heads/net-latency' && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && (needs.macos-sdl.result == 'success' || needs.macos-sdl-retry.result == 'success' || needs.macos-sdl-retry-2.result == 'success') }}
+    if: ${{ always() && (github.ref == 'refs/heads/net-latency' || github.ref == 'refs/heads/net-latency-beta') && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && (needs.macos-sdl.result == 'success' || needs.macos-sdl-retry.result == 'success' || needs.macos-sdl-retry-2.result == 'success') }}
     needs: [get-info, macos-sdl, macos-sdl-retry, macos-sdl-retry-2]
     runs-on: ubuntu-latest
     permissions:
@@ -430,7 +430,7 @@ jobs:
         path: Shadps4-sdl.AppImage
 
   publish-linux:
-    if: github.ref == 'refs/heads/net-latency' && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && !inputs.only_macos
+    if: (github.ref == 'refs/heads/net-latency' || github.ref == 'refs/heads/net-latency-beta') && github.repository == 'dattard98-beep/shadPS4' && github.event_name != 'pull_request' && !inputs.only_macos
     needs: [get-info, linux-sdl]
     runs-on: ubuntu-latest
     permissions:

@@ -18,6 +18,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/godzilla/local_versus.h"
+#include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather_menu.h"
 
 namespace Core::Godzilla::WeatherMenu {
@@ -254,11 +255,13 @@ PS4_SYSV_ABI u64 OnAddText(u64 lines, u32 id, u64 group, const char* text, const
                 Field<float>(line, TextAlpha) = 0.0f;
             }
         };
+        // A third row, Destruction, moves ours down.
+        const float down = SplitScreen::HasDestructionRow() ? 30.0f : 0.0f;
         for (u32 n = 0; n < Entries.size(); ++n) {
-            add_hidden(FirstLine + n, Entries[n].text, 207.0f);
+            add_hidden(FirstLine + n, Entries[n].text, 207.0f - down);
         }
         for (u32 n = 0; n < LocalVersus::StatusText.size(); ++n) {
-            add_hidden(FirstLocalLine + n, LocalVersus::StatusText[n], 177.0f);
+            add_hidden(FirstLocalLine + n, LocalVersus::StatusText[n], 177.0f - down);
         }
     }
     return result;

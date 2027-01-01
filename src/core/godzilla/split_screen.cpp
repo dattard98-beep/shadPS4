@@ -7,14 +7,18 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 #include <fmt/format.h>
 
 #include "common/logging/log.h"
+#include "common/path_util.h"
 #include "core/godzilla/aspect.h"
 #include "core/godzilla/split_screen.h"
 
@@ -41,6 +45,9 @@ constexpr u64 StickY = 0x56bdf0;
 constexpr u64 SetCamera = 0x600430;
 constexpr u64 UpdateMarkers = 0x5b3d80;
 constexpr u64 UpdateMap = 0x5b12a0;
+constexpr u64 SpawnKaiju = 0x56d2b0;      // (number of the fighter)
+constexpr u64 UpdateRules = 0x534dc0;     // (rules of the battle, time of the step)
+constexpr u64 ObjectDestroyed = 0x573460; // (its kind 1 to 7, ...): a building went down
 
 // Data.
 constexpr u64 Players = 0xac08a0;      // kaiju*[4]
@@ -69,7 +76,14 @@ constexpr u64 FighterNames = 0xe13e5c; // as the gauges show them
 constexpr u64 FighterNameBytes = 0x24;
 constexpr u64 Fighters = 0xb9aa10;
 constexpr u64 FighterBytes = 0xd0;
-constexpr u64 FighterMarker = 0xc4; // where the gauges mark it, -960 to 960
+constexpr u64 FighterMarker = 0xc4;         // where the gauges mark it, -960 to 960
+constexpr u64 StageArea = Fighters + 0x3f0; // and its variant, 32 bits each
+constexpr u64 BuildingsAtStart = Fighters + 0x408;
+constexpr u64 BuildingsLeft = Fighters + 0x424;
+
+// Offsets in the rules of a battle.
+constexpr u64 RulesWon = 0x9a4;
+constexpr u64 RulesLost = 0x9a8;
 
 constexpr u32 BattleCameraTask = 0x601;
 
@@ -112,6 +126,15 @@ constexpr u32 ResultSteps = 300;     // how long the winner is shown
 constexpr u32 ResultLeastSteps = 90; // before a button ends it
 constexpr u32 LastStockRow = 2;
 constexpr u32 SplitRow = 4;
+constexpr u32 DestructionRow = 5;
+constexpr u32 UpButton = 0x10;
+constexpr u32 RightButton = 0x20;
+constexpr u32 DownButton = 0x40;
+constexpr u32 LeftButton = 0x80;
+constexpr u32 ScoreSteps = 60 * 60; // how long a Destruction run's score stays without a button
+constexpr u32 AutoPickEvery = 8;    // frames between the presses that pick the unused kaiju
+// Points for a building by its kind: the game's four sizes, then its special ones.
+constexpr std::array<u32, 7> PointsOfKind{100, 200, 400, 1000, 1000, 1000, 1000};
 constexpr u32 JoinedFrames = 30;
 
 // The versions of Offline Versus this works with.
@@ -137,6 +160,7 @@ constexpr std::array<u8, 2> NameFightersCode{0xc7, 0x05};
 enum class Session {
     None,
     Joining,
+    Choosing,  // Destruction: the tier
     Accepting, // both joined, the menu is told so
     Joined,
 };
@@ -161,8 +185,32 @@ bool g_joined[2]{};
 u32 g_joined_frames = 0;
 bool g_next_round = false; // the VS menu goes to the stage list by itself
 u32 g_result_steps = 0;    // left to show the winner
+u32 g_result_shown = 0;    // steps it has been shown
 u32 g_winner = 0;
 u8 g_last_picks = 0;
+
+// Destruction: one player against the clock.
+bool g_destruction = false; // its hooks are in
+bool g_solo = false;        // the session is one
+u32 g_tier = 1;
+u32 g_auto_frames = 0;
+struct Run {
+    bool on = false;
+    bool timed_out = false;
+    double left = 0.0;
+    std::chrono::steady_clock::time_point last;
+    u32 points = 0;
+    float percent = 0.0f;
+    // After it
+    bool defeated = false;
+    bool new_best = false;
+    bool has_best = false;
+    float best_percent = 0.0f;
+    u32 best_points = 0;
+};
+Run g_run;
+u32 g_rival = 0;      // the fighter that was not created; 0: none
+u16 g_rival_kind = 0; // what it is, to put it back
 
 std::mutex g_prompt_mutex;
 Prompt g_prompt;
@@ -193,8 +241,75 @@ void Select(s32 index) {
 }
 
 bool Wanted() {
-    return g_layout != Layout::Off && g_session == Session::Joined && At<s32>(Online) == 0 &&
-           At<u8>(OfflineVersusMatch) != 0 && At<s32>(Pad2Handle) >= 0;
+    return g_layout != Layout::Off && g_session == Session::Joined && !g_solo &&
+           At<s32>(Online) == 0 && At<u8>(OfflineVersusMatch) != 0 && At<s32>(Pad2Handle) >= 0;
+}
+
+// The battle that begins or runs is a Destruction run.
+bool SoloMatch() {
+    return g_destruction && g_solo && g_session == Session::Joined && At<s32>(Online) == 0 &&
+           At<u8>(OfflineVersusMatch) != 0;
+}
+
+// The fighter a Destruction run left out is in the game's list again.
+void RestoreRival() {
+    if (g_rival != 0) {
+        At<u16>(Fighters + u64(g_rival) * FighterBytes) = g_rival_kind;
+        g_rival = 0;
+    }
+}
+
+float DestroyedPercent() {
+    const s32 all = At<s32>(BuildingsAtStart);
+    const s32 left = At<s32>(BuildingsLeft);
+    if (all <= 0) {
+        return 0.0f;
+    }
+    return std::clamp(100.0f * float(all - left) / float(all), 0.0f, 100.0f);
+}
+
+std::filesystem::path ScoresFile() {
+    return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "destruction_scores.txt";
+}
+
+// Keeps the best run of each stage and tier: the higher share of buildings, then the points.
+void KeepScore() {
+    struct Entry {
+        u32 stage, tier, points;
+        float percent;
+    };
+    std::vector<Entry> entries;
+    {
+        std::ifstream file{ScoresFile()};
+        Entry entry{};
+        while (file >> entry.stage >> entry.tier >> entry.percent >> entry.points) {
+            entries.push_back(entry);
+        }
+    }
+    const u32 stage = At<u32>(StageArea) * 10 + At<u32>(StageArea + 4);
+    const auto old = std::ranges::find_if(
+        entries, [&](const Entry& entry) { return entry.stage == stage && entry.tier == g_tier; });
+    g_run.has_best = old != entries.end();
+    if (g_run.has_best) {
+        g_run.best_percent = old->percent;
+        g_run.best_points = old->points;
+    }
+    g_run.new_best = !g_run.has_best || g_run.percent > old->percent ||
+                     (g_run.percent == old->percent && g_run.points > old->points);
+    if (!g_run.new_best) {
+        return;
+    }
+    if (g_run.has_best) {
+        old->percent = g_run.percent;
+        old->points = g_run.points;
+    } else {
+        entries.push_back({stage, g_tier, g_run.points, g_run.percent});
+    }
+    std::ofstream file{ScoresFile(), std::ios::trunc};
+    for (const Entry& entry : entries) {
+        file << entry.stage << ' ' << entry.tier << ' ' << entry.percent << ' ' << entry.points
+             << '\n';
+    }
 }
 
 // The camera list belongs to the battle: when it goes, so did our camera.
@@ -298,6 +413,14 @@ PS4_SYSV_ABI void OnDraw() {
 PS4_SYSV_ABI void OnBattleStart() {
     Select(0);
     g_second_camera = 0;
+    g_run = {};
+    if (SoloMatch()) {
+        g_run.on = true;
+        g_run.left = TierSeconds[g_tier];
+        g_run.last = std::chrono::steady_clock::now();
+        LOG_INFO(Core, "Godzilla destruction: a run begins, {} seconds", TierSeconds[g_tier]);
+        return;
+    }
     if (!Wanted()) {
         LOG_INFO(Core,
                  "Godzilla split screen: not used in this battle (joined {}, offline {}, Offline "
@@ -342,6 +465,16 @@ void ShowPrompt(Prompt::Kind kind) {
     g_prompt.controller2 = At<s32>(Pad2Handle) >= 0;
     g_prompt.picks = At<u8>(OfflineVersusPicks);
     g_prompt.winner = g_winner;
+    g_prompt.solo = g_solo;
+    g_prompt.tier = g_tier;
+    g_prompt.seconds = kind == Prompt::Kind::Run ? float(g_run.left) : TierSeconds[g_tier];
+    g_prompt.percent = g_run.percent;
+    g_prompt.points = g_run.points;
+    g_prompt.defeated = g_run.defeated;
+    g_prompt.new_best = g_run.new_best;
+    g_prompt.has_best = g_run.has_best;
+    g_prompt.best_percent = g_run.best_percent;
+    g_prompt.best_points = g_run.best_points;
     g_prompt_time = std::chrono::steady_clock::now();
 }
 
@@ -358,14 +491,19 @@ void FollowStockRow(u64 menu) {
     }
     const auto find = Guest<PS4_SYSV_ABI u64 (*)(u64, u32)>(FindText);
     const u64 stock = find(text, LastStockRow);
-    const u64 ours = find(text, SplitRow);
-    if (!stock || !ours) {
+    if (!stock) {
         return;
     }
-    Field<u16>(ours, 0x192) = Field<u16>(stock, 0x192);
-    Field<u32>(ours, 0x1b0) = Field<u32>(stock, 0x1b0);
-    Field<u32>(ours, 0x1b4) = Field<u32>(stock, 0x1b4);
-    Field<u32>(ours, 0xdc) = Field<u32>(stock, 0xdc);
+    for (const u32 row : {SplitRow, DestructionRow}) {
+        const u64 ours = row == SplitRow || g_destruction ? find(text, row) : 0;
+        if (!ours) {
+            continue;
+        }
+        Field<u16>(ours, 0x192) = Field<u16>(stock, 0x192);
+        Field<u32>(ours, 0x1b0) = Field<u32>(stock, 0x1b0);
+        Field<u32>(ours, 0x1b4) = Field<u32>(stock, 0x1b4);
+        Field<u32>(ours, 0xdc) = Field<u32>(stock, 0xdc);
+    }
 }
 
 // In place of the VS MODE menu's call that reads the controller.
@@ -387,14 +525,15 @@ PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
             g_joined_frames = JoinedFrames;
             for (const u64 list : {MenuBoard, MenuText}) {
                 if (const u64 object = Field<u64>(menu, list)) {
-                    Field<u32>(object, ListRow) = SplitRow;
+                    Field<u32>(object, ListRow) = g_solo ? DestructionRow : SplitRow;
                 }
             }
         } else {
             g_session = Session::None; // back out of the stage list
         }
     }
-    if (g_session != Session::Joining && g_session != Session::Accepting) {
+    if (g_session != Session::Joining && g_session != Session::Accepting &&
+        g_session != Session::Choosing) {
         return;
     }
     Field<u32>(menu, MenuPressed) = 0;
@@ -406,7 +545,30 @@ PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
     }
     const u32 accept = At<u32>(AcceptButton);
     const u32 cancel = At<u32>(CancelButton);
-    if (At<s32>(Pad2Handle) < 0) {
+    if (g_session == Session::Choosing) {
+        // Destruction: the tier, then the menu sees its row chosen.
+        const u32 pressed = At<u32>(Pads + PadPressed);
+        if (pressed & cancel) {
+            g_session = Session::None;
+            return;
+        }
+        if (pressed & (LeftButton | UpButton)) {
+            g_tier = (g_tier + 2) % 3;
+        }
+        if (pressed & (RightButton | DownButton)) {
+            g_tier = (g_tier + 1) % 3;
+        }
+        if (pressed & accept) {
+            g_session = Session::Accepting;
+            g_joined[0] = g_joined[1] = true;
+            g_joined_frames = JoinedFrames;
+            Field<u32>(menu, MenuPressed) = accept;
+            return;
+        }
+        ShowPrompt(Prompt::Kind::Tier);
+        return;
+    }
+    if (At<s32>(Pad2Handle) < 0 && !g_solo) {
         g_joined[1] = false;
     }
     if (g_joined[0] && g_joined[1]) {
@@ -437,9 +599,10 @@ PS4_SYSV_ABI void OnVsMenuInput(u64 menu) {
     ShowPrompt(Prompt::Kind::Join);
 }
 
-// The Split Screen row was chosen. True: both have joined, go on to the stage list.
-PS4_SYSV_ABI bool OnSplitRow() {
-    if (g_session == Session::Accepting) {
+// The Split Screen or the Destruction row was chosen. True: all is set, go on to the stage list.
+PS4_SYSV_ABI bool OnOurRow(u32 row) {
+    const bool solo = row == DestructionRow;
+    if (g_session == Session::Accepting && g_solo == solo) {
         g_session = Session::Joined;
         g_next_round = false;
         // What the lists of modes and difficulties would set: everyone for themselves, normal.
@@ -451,10 +614,15 @@ PS4_SYSV_ABI bool OnSplitRow() {
         if (const u64 settings = At<u64>(OfflineVersusSettings)) {
             Field<u8>(settings, 3) = 0;
         }
-        LOG_INFO(Core, "Godzilla split screen: both players joined");
+        if (solo) {
+            LOG_INFO(Core, "Godzilla destruction: chosen, tier {}", g_tier);
+        } else {
+            LOG_INFO(Core, "Godzilla split screen: both players joined");
+        }
         return true;
     }
-    g_session = Session::Joining;
+    g_solo = solo;
+    g_session = solo ? Session::Choosing : Session::Joining;
     g_joined[0] = g_joined[1] = false;
     g_joined_frames = 0;
     return false;
@@ -467,7 +635,7 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
         return;
     }
     // The call reads the first controller: for player 2's pick, put the second in its place.
-    const bool second = At<u8>(OfflineVersusPicks) == 1 && At<s32>(Pad2Handle) >= 0;
+    const bool second = !g_solo && At<u8>(OfflineVersusPicks) == 1 && At<s32>(Pad2Handle) >= 0;
     const auto swap = [] {
         u8* pads = &At<u8>(Pads);
         std::swap_ranges(pads, pads + PadBytes, pads + PadBytes);
@@ -488,13 +656,21 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
         Field<u32>(menu, MenuPressed) = StartButton;
         Field<u32>(menu, MenuHeld) = 0;
         Field<u32>(menu, MenuRepeat) = 0;
+    } else if (g_solo && picks == 1) {
+        // Destruction: Offline Versus wants an opponent, who is not created. Take the kaiju the
+        // list stands on, and the first of its variants if it asks.
+        const bool press =
+            Field<u16>(menu, MenuPhase) == PhaseOpen && ++g_auto_frames % AutoPickEvery == 0;
+        Field<u32>(menu, MenuPressed) = press ? At<u32>(AcceptButton) : 0;
+        Field<u32>(menu, MenuHeld) = 0;
+        Field<u32>(menu, MenuRepeat) = 0;
     }
     if (picks != g_last_picks) {
         g_last_picks = picks;
         LOG_INFO(Core, "Godzilla split screen: {} kaiju picked", picks);
     }
     // The list of kaiju and those of a kaiju's variants.
-    if (Field<u16>(menu, MenuPhase) == PhaseOpen && picks < 2 &&
+    if (Field<u16>(menu, MenuPhase) == PhaseOpen && picks < (g_solo ? 1 : 2) &&
         (state < 0x60 || (state >= 0x80 && state < 0xa0))) {
         ShowPrompt(Prompt::Kind::Pick);
     }
@@ -508,6 +684,21 @@ bool Defeated(u32 player) {
 // The battle is over, `phase` is what the game does next: its own victory or defeat of player 1.
 // After ours it leaves at once, as the game does in some of its modes.
 PS4_SYSV_ABI void OnBattleOver(u64 battle, u32 phase) {
+    if (g_run.on) {
+        // Destruction: the time is up, or the kaiju is down.
+        g_run.on = false;
+        RestoreRival();
+        g_run.percent = DestroyedPercent();
+        g_run.defeated = !g_run.timed_out;
+        KeepScore();
+        g_result_steps = ScoreSteps;
+        g_result_shown = 0;
+        Field<u32>(battle, BattlePhase) = PhaseLeave;
+        LOG_INFO(Core, "Godzilla destruction: over ({}), {:.1f} percent, {} points{}",
+                 g_run.defeated ? "defeated" : "time up", g_run.percent, g_run.points,
+                 g_run.new_best ? ", the best so far" : "");
+        return;
+    }
     if (g_session != Session::Joined || At<u8>(OfflineVersusMatch) == 0) {
         Field<u32>(battle, BattlePhase) = phase;
         return;
@@ -516,6 +707,7 @@ PS4_SYSV_ABI void OnBattleOver(u64 battle, u32 phase) {
     const bool second = Defeated(1);
     g_winner = first == second ? 0 : (first ? 2 : 1);
     g_result_steps = ResultSteps;
+    g_result_shown = 0;
     Field<u32>(battle, BattlePhase) = PhaseLeave;
     LOG_INFO(Core, "Godzilla split screen: battle over, winner {}", g_winner);
 }
@@ -526,12 +718,13 @@ PS4_SYSV_ABI bool OnLeaveBattle() {
         return false;
     }
     --g_result_steps;
+    ++g_result_shown;
     const u32 pressed = At<u32>(Pads + PadPressed) |
                         (At<s32>(Pad2Handle) >= 0 ? At<u32>(Pads + PadBytes + PadPressed) : 0);
-    if (g_result_steps < ResultSteps - ResultLeastSteps && (pressed & At<u32>(AcceptButton)) != 0) {
+    if (g_result_shown > ResultLeastSteps && (pressed & At<u32>(AcceptButton)) != 0) {
         g_result_steps = 0;
     }
-    ShowPrompt(Prompt::Kind::Result);
+    ShowPrompt(g_solo ? Prompt::Kind::Score : Prompt::Kind::Result);
     return true;
 }
 
@@ -539,12 +732,15 @@ PS4_SYSV_ABI bool OnLeaveBattle() {
 PS4_SYSV_ABI u32 OnNextMenu() {
     const bool ours = g_session == Session::Joined && At<s32>(Online) == 0;
     g_next_round = ours;
+    // Also when the battle was left from its pause menu.
+    g_run.on = false;
+    RestoreRival();
     return Guest<PS4_SYSV_ABI u32 (*)()>(ours ? ToVsMenu : ToMainMenu)();
 }
 
 // After Offline Versus has named the fighters of a battle, before the gauges are made.
 PS4_SYSV_ABI void OnNamed() {
-    if (g_session != Session::Joined || At<s32>(Online) != 0 || At<s32>(Pad2Handle) < 0) {
+    if (g_session != Session::Joined || g_solo || At<s32>(Online) != 0 || At<s32>(Pad2Handle) < 0) {
         return;
     }
     constexpr std::array<std::string_view, 2> Names{"Player 1", "Player 2"};
@@ -623,6 +819,57 @@ PS4_SYSV_ABI void OnMap(u64 gauges) {
     order[1] = stock[1];
 }
 
+// In place of the battle's "create the kaiju of fighter 1", in the game's King of Kaiju mode, which
+// Offline Versus uses. A fighter of kind 0 is one the game does not create either.
+PS4_SYSV_ABI void OnSpawnRival(u32 fighter) {
+    if (SoloMatch() && fighter != 0 && fighter < 4) {
+        RestoreRival();
+        u16& kind = At<u16>(Fighters + u64(fighter) * FighterBytes);
+        g_rival = fighter;
+        g_rival_kind = kind;
+        kind = 0;
+        LOG_INFO(Core, "Godzilla destruction: no opponent (fighter {} of kind {} is left out)",
+                 fighter, g_rival_kind);
+        return;
+    }
+    Guest<PS4_SYSV_ABI void (*)(u32)>(SpawnKaiju)(fighter);
+}
+
+// In place of the battle's call that updates its rules, every step it is fought.
+PS4_SYSV_ABI u64 OnRules(u64 rules, float step) {
+    const u64 result = Guest<PS4_SYSV_ABI u64 (*)(u64, float)>(UpdateRules)(rules, step);
+    if (!g_run.on) {
+        return result;
+    }
+    if (!SoloMatch()) {
+        g_run.on = false;
+        return result;
+    }
+    // By the clock, and not while the game stands still: it does not come here in its pause.
+    const auto now = std::chrono::steady_clock::now();
+    const double passed = std::min(std::chrono::duration<double>(now - g_run.last).count(), 0.1);
+    g_run.last = now;
+    if (Field<u32>(rules, RulesWon) == 0 && Field<u32>(rules, RulesLost) == 0) {
+        g_run.left -= passed;
+        if (g_run.left <= 0.0) {
+            g_run.left = 0.0;
+            g_run.timed_out = true;
+            Field<u32>(rules, RulesWon) = 1; // the battle ends as one that was won
+        }
+    }
+    g_run.percent = DestroyedPercent();
+    ShowPrompt(Prompt::Kind::Run);
+    return result;
+}
+
+// In place of the two jumps to "a building went down".
+PS4_SYSV_ABI u64 OnDestroyed(u64 kind, u64 b, u64 c, u64 d) {
+    if (g_run.on && !g_run.timed_out && u32(kind) >= 1 && u32(kind) <= PointsOfKind.size()) {
+        g_run.points += PointsOfKind[u32(kind) - 1];
+    }
+    return Guest<PS4_SYSV_ABI u64 (*)(u64, u64, u64, u64)>(ObjectDestroyed)(kind, b, c, d);
+}
+
 using AddTextFunction = PS4_SYSV_ABI u64 (*)(u64, u32, u64, const char*, const float*, u64, u64,
                                              u64, u64, u64, u64, u64, u64, u64, u64, u64, u64);
 
@@ -654,6 +901,11 @@ PS4_SYSV_ABI u64 OnAddText(u64 menu, u32 id, u64 group, const char* text, const 
         alignas(16) const float ours[4]{position[0], 252.0f, position[2], position[3]};
         Guest<AddTextFunction>(g_versus.add_text)(menu, SplitRow, group, "Split Screen", ours, r9,
                                                   a, b, c, d, e, f, g, h, i, j, k);
+        if (g_destruction) {
+            alignas(16) const float under[4]{position[0], 222.0f, position[2], position[3]};
+            Guest<AddTextFunction>(g_versus.add_text)(menu, DestructionRow, group, "Destruction",
+                                                      under, r9, a, b, c, d, e, f, g, h, i, j, k);
+        }
     }
     return result;
 }
@@ -743,8 +995,14 @@ enum SiteId : u32 {
     GaugeCamera4,
     Markers,
     Map,
+    // Destruction. If another patch has these, only it is left out.
+    SpawnRival,
+    Rules,
+    Destroyed1,
+    Destroyed2,
     SiteCount,
 };
+constexpr u32 FirstDestructionSite = SpawnRival;
 
 // clang-format off
 constexpr std::array<Site, SiteCount> Sites{{
@@ -782,6 +1040,10 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x5b526d, 5, true,  {0xe8, 0xbe, 0xb1, 0x04, 0x00}, 5},
     {0x5b3cf0, 5, true,  {0xe8, 0x8b, 0x00, 0x00, 0x00}, 5},
     {0x5b3c9c, 5, true,  {0xe8, 0xff, 0xd5, 0xff, 0xff}, 5},
+    {0x54348a, 5, true,  {0xe8, 0x21, 0x9e, 0x02, 0x00}, 5},
+    {0x5436d1, 5, true,  {0xe8, 0xea, 0x16, 0xff, 0xff}, 5},
+    {0x592fd5, 5, false, {0xe9, 0x86, 0x04, 0xfe, 0xff}, 5},
+    {0x593648, 5, false, {0xe9, 0x13, 0xfe, 0xfd, 0xff}, 5},
 }};
 // clang-format on
 
@@ -853,9 +1115,10 @@ void Emit(SiteId id, Stub& stub) {
         stub.Put({0xff, 0xe0});
         return;
     case ChooseRow:
-        stub.Put({0x83, 0xfa, u8(SplitRow), 0x0f, 0x85}); // cmp edx, SplitRow; jne
+        stub.Put({0x83, 0xfa, u8(SplitRow), 0x0f, 0x82}); // cmp edx, SplitRow; jb
         stub.Rel32(g_image + (0x41f4f0 - LinkBase));      // Offline Versus' handler
-        stub.Call(reinterpret_cast<const void*>(&OnSplitRow));
+        stub.Put({0x89, 0xd7});                           // mov edi, edx
+        stub.Call(reinterpret_cast<const void*>(&OnOurRow));
         stub.Put({0x84, 0xc0, 0x0f, 0x85});          // test al, al; jnz
         stub.Rel32(g_image + (0x56f1df - LinkBase)); // Offline Versus' way to the stage list
         stub.Jump(0x4337a3);                         // the end of the menu's update
@@ -896,6 +1159,13 @@ void Emit(SiteId id, Stub& stub) {
         return HostOnly(stub, reinterpret_cast<const void*>(&OnMarkers));
     case Map:
         return HostOnly(stub, reinterpret_cast<const void*>(&OnMap));
+    case SpawnRival:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnSpawnRival));
+    case Rules:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnRules));
+    case Destroyed1:
+    case Destroyed2:
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnDestroyed));
     case LastRow:
     case RowCount:
     case RowHelp:
@@ -935,6 +1205,10 @@ s32 DrawnView() {
 
 Layout GetLayout() {
     return g_layout;
+}
+
+bool HasDestructionRow() {
+    return g_destruction;
 }
 
 bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string* message) {
@@ -982,10 +1256,16 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
             "split screen: this Offline Versus {} is not the one known; not used", versus.name);
         return false;
     }
-    for (const auto& site : Sites) {
+    bool destruction = true;
+    for (u32 i = 0; i < SiteCount; ++i) {
+        const auto& site = Sites[i];
         const u64 at = site.address - LinkBase;
         if (at + site.expected_size > size ||
             std::memcmp(code + at, site.expected.data(), site.expected_size) != 0) {
+            if (i >= FirstDestructionSite) {
+                destruction = false;
+                continue;
+            }
             *message = fmt::format("split screen: the code at {:#x} is not as expected (another "
                                    "patch or game version); not used",
                                    site.address);
@@ -1002,8 +1282,9 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     if (const float screen = Aspect::ScreenAspect(); screen > 0.0f) {
         g_screen = screen;
     }
+    const u32 sites = destruction ? u32(SiteCount) : FirstDestructionSite;
     std::array<std::array<u8, 10>, SiteCount> replacements{};
-    for (u32 i = 0; i < SiteCount; ++i) {
+    for (u32 i = 0; i < sites; ++i) {
         const auto& site = Sites[i];
         Stub stub{stubs + i * StubBytes};
         Emit(static_cast<SiteId>(i), stub);
@@ -1018,15 +1299,18 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         replacements[i][0] = site.call ? 0xe8 : 0xe9;
         std::memcpy(&replacements[i][1], &rel32, 4);
     }
-    for (u32 i = 0; i < SiteCount; ++i) {
+    for (u32 i = 0; i < sites; ++i) {
         std::memcpy(code + (Sites[i].address - LinkBase), replacements[i].data(), Sites[i].bytes);
     }
-    code[Sites[LastRow].address - LinkBase + 1] = SplitRow;
-    code[Sites[RowCount].address - LinkBase + 2] = SplitRow + 1;
+    const u8 last_row = destruction ? DestructionRow : SplitRow;
+    code[Sites[LastRow].address - LinkBase + 1] = last_row;
+    code[Sites[RowCount].address - LinkBase + 2] = last_row + 1;
     code[Sites[RowHelp].address - LinkBase + 3] = 0x72; // jne -> jb
     g_layout = layout;
-    *message = fmt::format("split screen: ready with Offline Versus {} (VS MODE - Split Screen)",
-                           versus.name);
+    g_destruction = destruction;
+    *message = fmt::format(
+        "split screen: ready with Offline Versus {} (VS MODE - Split Screen{})", versus.name,
+        destruction ? " and Destruction" : "; no Destruction: another patch has its places");
     return true;
 }
 
