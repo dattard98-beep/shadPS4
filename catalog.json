@@ -11,5 +11,10 @@
    "name": "I_AM_Observer"
   }
  ],
- "patches": []
+ "patches": [
+  {
+   "repo": "dattard98-beep/Godzilla-patches",
+   "name": "I_AM_Observer"
+  }
+ ]
 }
