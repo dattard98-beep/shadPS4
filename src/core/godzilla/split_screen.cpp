@@ -57,6 +57,9 @@ constexpr u64 ObjectDestroyed = 0x573460; // (its kind 1 to 7, ...): a building 
 // Data.
 constexpr u64 Players = 0xac08a0;      // kaiju*[4]
 constexpr u64 BattleCamera = 0xac0898; // the camera the rest of the game talks to
+// "The camera" of the kaiju's scripts (their camera commands), of the battle's camera events and
+// of the flag that stops the kaiju's input during them.
+constexpr u64 MainCamera = 0xac0890;
 constexpr u64 CameraListBegin = 0xac0900;
 constexpr u64 CameraListEnd = 0xac0908;
 constexpr u64 CameraSelected = 0xac0918;
@@ -503,6 +506,17 @@ PS4_SYSV_ABI void OnDraw() {
     Select((g_pause_view >= 0 ? g_pause_view : g_draw_view) ? g_second_index : 0);
 }
 
+// In place of "the camera" where a script asks for it: the one that follows the kaiju the script
+// belongs to, so that a move's camera work is seen by the player who made it.
+PS4_SYSV_ABI u64 OnScriptCamera(u64 kaiju) {
+    const u64 main = At<u64>(MainCamera);
+    if (g_second_camera && main && kaiju && kaiju == At<u64>(Players + 8) &&
+        SecondCameraListed()) {
+        return g_second_camera;
+    }
+    return main;
+}
+
 // In place of the battle's "buttons of the first controller just pressed", where it looks for the
 // pause button: in two views the second player's counts as well. Remembers who it was.
 PS4_SYSV_ABI u32 OnPauseButton(u64 battle) {
@@ -541,10 +555,15 @@ PS4_SYSV_ABI void OnBattleStart() {
         return;
     }
     const u64 first = At<u64>(BattleCamera);
+    const u64 main = At<u64>(MainCamera);
     const auto handle = Guest<PS4_SYSV_ABI u32 (*)(u32, u32, u32, u32, u64, u64, u64)>(SpawnTask)(
         BattleCameraTask, 0, 0xffffffff, 0, 0, 0, 0);
     const u64 second = Guest<PS4_SYSV_ABI u64 (*)(u32)>(GetTask)(handle);
-    At<u64>(BattleCamera) = first; // the constructor takes this place
+    // The constructor takes both places. Left with the second camera, every kaiju's camera
+    // commands moved player 2's view, and the battle's events (with the stop of the kaiju's
+    // input) went to it as well.
+    At<u64>(BattleCamera) = first;
+    At<u64>(MainCamera) = main;
     if (!second || second == first) {
         LOG_ERROR(Core, "Godzilla split screen: the second camera was not created");
         Select(0);
@@ -1170,6 +1189,7 @@ enum SiteId : u32 {
     PadRepeated,
     PadStickX,
     PadStickY,
+    ScriptCamera,
     SiteCount,
 };
 constexpr u32 FirstDestructionSite = SpawnRival;
@@ -1222,6 +1242,8 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x56bd60, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc8, 0x70, 0x02, 0x00, 0x00}, 10},
     {0x56bd90, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc0, 0x70, 0x02, 0x00, 0x00}, 10},
     {0x56bdb0, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc0, 0x70, 0x02, 0x00, 0x00}, 10},
+    // lea rax, [MainCamera]; (mov rax, [rax]; pop rbp; ret), rsi = the script's kaiju
+    {0x496e42, 7, false, {0x48, 0x8d, 0x05, 0x47, 0x9a, 0x62, 0x00, 0x48, 0x8b, 0x00}, 10},
 }};
 // clang-format on
 
@@ -1363,6 +1385,11 @@ void Emit(SiteId id, Stub& stub) {
         stub.Jump(site.address + site.expected_size);
         return;
     }
+    case ScriptCamera:
+        stub.Put({0x48, 0x89, 0xf7}); // mov rdi, rsi
+        stub.Call(reinterpret_cast<const void*>(&OnScriptCamera));
+        stub.Put({0x5d, 0xc3}); // pop rbp; ret
+        return;
     case LastRow:
     case RowCount:
     case RowHelp:
