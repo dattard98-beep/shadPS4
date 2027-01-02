@@ -1,21 +1,21 @@
 {
- "version": "0.29.0",
- "notes": "Map catalog: core packs and custom maps, with filters. Preview pictures on cards. Game options for split screen.",
+ "version": "0.30.0",
+ "notes": "One name, one texture: after a skin or character is added, textures that shared a name with a different one get their own, so skins no longer show each other's textures.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "67a4c8cd265ede1c2cf6510baa6fe5803408a3d405b04048749adcc506c271de",
-   "size": 95324
+   "sha256": "934a40df958d381581d9c64f1919a1b63a75794827e4ab4714df213760b1c82b",
+   "size": 98974
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "a3659c0215c0979655662d9d9dd078db28a6387e67d80fcf1ff34ea1bf4186de",
-   "size": 177377
+   "sha256": "c6c8bb52d70d786005cc30cc2e7277aee7890a75659b62d8ed12867e15da96e6",
+   "size": 180990
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "bac188367aa2460ad60be73a68204b07666904afc16aa24489762c3cb9b8b6c2",
-   "size": 113854
+   "sha256": "c979c1f0d5377a80e4b5fe087f5142d431aba3608ea93963f13836d6f18cbea9",
+   "size": 117339
   }
  }
 }
