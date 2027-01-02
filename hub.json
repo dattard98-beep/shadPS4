@@ -1,21 +1,21 @@
 {
- "version": "0.28.3",
- "notes": "Map catalog: each core pack always goes into its own folder.",
+ "version": "0.29.0",
+ "notes": "Map catalog: core packs and custom maps, with filters. Preview pictures on cards. Game options for split screen.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "afa73023e826c7e9f9a92ac20978342c95de5845763eb36563f741ed8d79bcad",
-   "size": 93084
+   "sha256": "67a4c8cd265ede1c2cf6510baa6fe5803408a3d405b04048749adcc506c271de",
+   "size": 95324
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "a2d2cea1bfe898e9d095fe53a2e4a414b40c9f199f0316379d7ebc9591e87ad1",
-   "size": 175141
+   "sha256": "a3659c0215c0979655662d9d9dd078db28a6387e67d80fcf1ff34ea1bf4186de",
+   "size": 177377
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "c21fbc827bd1070b9abb9af9dbc00a03004f529193e8b6305dd70081ee2105f6",
-   "size": 111616
+   "sha256": "bac188367aa2460ad60be73a68204b07666904afc16aa24489762c3cb9b8b6c2",
+   "size": 113854
   }
  }
 }
