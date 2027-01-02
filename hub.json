@@ -1,21 +1,21 @@
 {
- "version": "0.36.2",
- "notes": "\"Show duplicates\" under the list of mods. Adding a patch with only a new name or version label updates the name in your list.",
+ "version": "0.37.0",
+ "notes": "Kaiju Collection is part of the online set now: \"Online set\" keeps it on and offers to get it when it is missing. \"Show duplicates\" under the list of mods.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "9124bc59f421624b4b683c8251d2de21c158c10d2d8aeceab3a03dec384e0141",
-   "size": 116906
+   "sha256": "4656a14d1b2fc2e5cc9c0e926857e8308cd3084b8ff5cbe735460fa1c74ba557",
+   "size": 117608
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "927b3e8827eb0c4912b41ee67a15abb3c4ece4534dce3dddbc8c2b261cb3aa95",
-   "size": 198922
+   "sha256": "2a91b32738fef219712622b2cb9c4e30a620e58a1c9c0638e3ae3302be589b3d",
+   "size": 199624
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "bd1c444d6430dc6aed298c7c05f8eb2694669105734210b9a6eaffba9ab7ffcd",
-   "size": 135271
+   "sha256": "f315a534a28825c8b02d1a950f333c8f2c814008d5e7906377b544aff692656c",
+   "size": 135973
   }
  }
 }
