@@ -1,21 +1,21 @@
 {
- "version": "0.28.0",
- "notes": "New tabs: Character catalog and Map catalog.",
+ "version": "0.28.1",
+ "notes": "Map packs that come in several parts install in one go.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "2c6c6dd7121cd30a1a819db276ac4dadd2f7add0319b1c4df16d9d5d4c3d1122",
-   "size": 91757
+   "sha256": "5d32e018eb5c0d6e330ba140d78ef097c77db804d0c50a42886316adfe0c3a9b",
+   "size": 92319
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "86e2bfa2cce46acfd3c5fd95a41563d6a505093f0edafcedc951eb13f4970df0",
-   "size": 173810
+   "sha256": "3ad68f49763f46df9bacb9a32b05cf2dd60aec79e68cf7708f4e7c95794de25b",
+   "size": 174375
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "0de96a64ba5b7c38c19f029b04ddb459a71851a722233fde604d58d10c75bce2",
-   "size": 110282
+   "sha256": "077b40e46ef32a9850032e97ea865e1a4b5efed65b4bfa3555b8edf26f188de4",
+   "size": 110848
   }
  }
 }
