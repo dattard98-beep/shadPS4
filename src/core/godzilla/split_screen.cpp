@@ -785,6 +785,33 @@ void NoteSkins() {
     }
 }
 
+// Player 2's pick: one press of a button came through as several, and the list ran on. A button
+// counts once, and again only after a moment (held, it still repeats, a little slower).
+void OnePress(u64 menu) {
+    using Clock = std::chrono::steady_clock;
+    static std::array<Clock::time_point, 32> last{};
+    static u32 dropped = 0;
+    const auto now = Clock::now();
+    u32& pressed = Field<u32>(menu, MenuPressed);
+    u32& repeat = Field<u32>(menu, MenuRepeat);
+    u32 pass = 0;
+    for (u32 bit = 0; bit < 32; ++bit) {
+        const u32 button = 1u << bit;
+        if (((pressed | repeat) & button) == 0) {
+            continue;
+        }
+        if (now - last[bit] >= std::chrono::milliseconds(150)) {
+            last[bit] = now;
+            pass |= button;
+        } else if (++dropped % 20 == 1) {
+            LOG_INFO(Core, "Godzilla split screen: player 2's pick, {} repeated presses left out",
+                     dropped);
+        }
+    }
+    pressed &= pass;
+    repeat &= pass;
+}
+
 PS4_SYSV_ABI void OnSelectInput(u64 menu) {
     if (g_session != Session::Joined || At<u8>(OfflineVersusChosen) == 0) {
         MenuInput(menu);
@@ -803,6 +830,7 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
     MenuInput(menu);
     if (second) {
         swap();
+        OnePress(menu);
     }
     NoteSkins();
     // Coming back from here or from the battle, the VS menu opens the stage list again.
