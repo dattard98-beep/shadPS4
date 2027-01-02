@@ -48,7 +48,13 @@ constexpr Proto::Millis kConnectWait = 30'000;
 constexpr Proto::Millis kLoadWait = 25'000;
 
 enum FileKind : u8 { kCharFile = 0, kGameFile = 1 };
-enum MsgType : u8 { kMsgManifest = 'M', kMsgRequest = 'R', kMsgData = 'D', kMsgDone = 'Z' };
+enum MsgType : u8 {
+    kMsgManifest = 'M',
+    kMsgRequest = 'R',
+    kMsgData = 'D',
+    kMsgDone = 'Z',
+    kMsgPatches = 'P', // builds that do not know it skip it
+};
 const std::string kWholeName = "*";
 
 Proto::Millis NowMs() {
@@ -348,6 +354,12 @@ struct Peer {
     bool done_pending = false;
     // A PS4: his number in Share, or -1.
     int whole = -1;
+    // The patches he runs, once he told us, and what differs in a way that matters for the
+    // kaiju that are picked now.
+    bool sent_patches = false;
+    std::optional<std::vector<PatchMatch::Patch>> patches;
+    PatchMatch::Result clash;
+    std::string clash_said;
 };
 
 FileMark MarkOf(const std::vector<u8>& data) {
@@ -379,6 +391,8 @@ struct Manager::Impl {
     fs::path game_dir;
     fs::path cache_dir;
     std::string lang_file = "game_en.pac";
+    std::vector<PatchMatch::Patch> my_patches;
+    bool patch_check = false;
 
     Proto::Engine engine;
     u32 room_id = 0;
@@ -558,6 +572,32 @@ struct Manager::Impl {
         p.connected_at = NowMs();
         Log(LogLevel::Info,
             "opening mod channel to '" + p.info.name + "' (" + MonsterName(p.info.monster) + ")");
+    }
+
+    // Which of the patches that differ matter for the kaiju picked right now. Picking another
+    // kaiju, on either side, changes the answer.
+    void ComparePatches(Peer& p) {
+        if (!patch_check || !p.patches) {
+            return;
+        }
+        const PatchMatch::Pick my{my_monster, my_monster ? SkinSelect::Letter(my_monster) : 'a'};
+        const PatchMatch::Pick their{p.info.monster, p.manifest ? p.manifest->letter : 'a'};
+        p.clash = PatchMatch::Compare(my_patches, my, *p.patches, their);
+        std::string said = p.clash.Fine() ? "the same where it matters" : "";
+        for (const auto& [what, names] :
+             {std::pair{" our kaiju needs: ", &p.clash.mine},
+              std::pair{" their kaiju needs: ", &p.clash.theirs},
+              std::pair{" no kaiju's own: ", &p.clash.always}}) {
+            for (const auto& name : *names) {
+                said += what + name + ";";
+            }
+        }
+        if (said != p.clash_said) {
+            p.clash_said = said;
+            Log(p.clash.Fine() ? LogLevel::Info : LogLevel::Warning,
+                "patches of '" + p.info.name + "' and ours: " + said +
+                    (p.clash.Fine() ? "" : " The match is held until this is solved."));
+        }
     }
 
     void StopPeer(Peer& p) {
@@ -1236,6 +1276,28 @@ void Manager::SetRoom(u32 room_id, u16 my_member_id, u8 my_monster,
     d.FlushEngine();
 }
 
+void Manager::SetPatches(std::vector<PatchMatch::Patch> patches, bool check) {
+    auto& d = *impl_;
+    std::scoped_lock lock{d.mutex};
+    d.my_patches = std::move(patches);
+    d.patch_check = check;
+}
+
+std::string Manager::Notice() {
+    auto& d = *impl_;
+    std::scoped_lock lock{d.mutex};
+    if (!d.enabled || d.room_id == 0) {
+        return {};
+    }
+    for (auto& [id, p] : d.peers) {
+        if (!p.clash.Fine()) {
+            return PatchMatch::Text(p.clash, p.info.name, MonsterName(d.my_monster),
+                                    MonsterName(p.info.monster));
+        }
+    }
+    return {};
+}
+
 void Manager::ClearRoom() {
     auto& d = *impl_;
     std::scoped_lock lock{d.mutex};
@@ -1345,6 +1407,13 @@ void Manager::Tick() {
             }
             p.sent_manifest = true;
         }
+        if (p.channel_up && !p.sent_patches && d.patch_check) {
+            std::vector<u8> msg{kMsgPatches};
+            const auto list = PatchMatch::Encode(d.my_patches);
+            msg.insert(msg.end(), list.begin(), list.end());
+            d.SendMessage(p, msg);
+            p.sent_patches = true;
+        }
         // Read everything the peer sent.
         std::vector<u8> buf(Proto::kMaxMessage);
         while (true) {
@@ -1372,6 +1441,17 @@ void Manager::Tick() {
             case kMsgDone:
                 p.got_done = true;
                 break;
+            case kMsgPatches: {
+                size_t len = 0;
+                const u8* rest = r.Rest(&len);
+                std::vector<PatchMatch::Patch> list;
+                if (d.patch_check && PatchMatch::Decode(rest, len, &list)) {
+                    p.patches = std::move(list);
+                } else if (d.patch_check) {
+                    d.Log(LogLevel::Warning, "bad patch list from '" + p.info.name + "'");
+                }
+                break;
+            }
             default:
                 break;
             }
@@ -1381,6 +1461,7 @@ void Manager::Tick() {
         }
         d.PumpSends(p);
         d.MaybeFinish(p);
+        d.ComparePatches(p);
         if (!p.manifest && !p.gave_up && p.connected_at != 0 &&
             now - p.connected_at > kNoManifestGiveUp) {
             p.gave_up = true;
@@ -1399,6 +1480,11 @@ bool Manager::HoldReady() {
     }
     bool waiting = false;
     const Proto::Millis now = NowMs();
+    for (auto& [id, p] : d.peers) {
+        if (!p.clash.Fine()) {
+            return true; // different patches: this match must not start, however long it takes
+        }
+    }
     for (auto& [id, p] : d.peers) {
         if (p.ready || p.gave_up) {
             continue;

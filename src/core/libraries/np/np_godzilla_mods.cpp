@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <fstream>
+#include <sstream>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -11,11 +13,13 @@
 #include <vector>
 
 #include "common/logging/log.h"
+#include "common/memory_patcher.h"
 #include "common/path_util.h"
 #include "common/singleton.h"
 #include "core/emulator_settings.h"
 #include "core/file_sys/fs.h"
 #include "core/godzilla/mod_sync.h"
+#include "core/godzilla/patch_match.h"
 #include "core/libraries/net/net_p2p.h"
 #include "core/libraries/np/np_godzilla_mods.h"
 #include "core/libraries/np/np_handler/np_handler.h"
@@ -172,6 +176,34 @@ void Init() {
     LOG_INFO(Lib_NpMatching2, "ModSync: {} (game folder {}, cache {})",
              EmulatorSettings.IsModSync() ? "on" : "off (mod_sync is false)", game_dir.string(),
              cache_dir.string());
+
+    // The patches this game runs, as the Mod Hub listed them, for comparing with the other
+    // player's. Without the list, or when it is not about what is really loaded, nothing is
+    // compared.
+    namespace PatchMatch = Core::Godzilla::PatchMatch;
+    const auto list_path =
+        Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "godzilla_online.txt";
+    std::ifstream in{list_path, std::ios::binary};
+    if (!in) {
+        LOG_INFO(Lib_NpMatching2,
+                 "Patch check: off, there is no godzilla_online.txt (the Mod Hub writes it)");
+        return;
+    }
+    std::stringstream text;
+    text << in.rdbuf();
+    PatchMatch::File file = PatchMatch::Parse(text.str());
+    const auto loaded = MemoryPatcher::XmlPatchNames();
+    if (!file.check) {
+        LOG_INFO(Lib_NpMatching2, "Patch check: switched off in godzilla_online.txt");
+    } else if (!PatchMatch::Covers(file, loaded)) {
+        LOG_WARNING(Lib_NpMatching2,
+                    "Patch check: off, godzilla_online.txt lists {} patches but {} are loaded. "
+                    "Open the Mod Hub once (it writes the list again), then start the game.",
+                    file.patches.size(), loaded.size());
+    } else {
+        LOG_INFO(Lib_NpMatching2, "Patch check: on, {} patches", file.patches.size());
+        m.SetPatches(std::move(file.patches), true);
+    }
 }
 
 void PollRoom() {
@@ -262,6 +294,10 @@ bool EverybodySpeaksOpenRudp() {
 
 bool HoldReady() {
     return g_active && ModSync::Instance().HoldReady();
+}
+
+std::string PatchNotice() {
+    return g_active ? ModSync::Instance().Notice() : std::string{};
 }
 
 void OnMatchStart() {

@@ -42,6 +42,8 @@ struct patchInfo {
 std::string convertValueToHex(const std::string type, const std::string valueStr);
 
 void OnGameLoaded();
+// The names of the patches from patch files (.xml) that were applied, each once.
+std::vector<std::string> XmlPatchNames();
 void AddPatchToQueue(const patchInfo& patchToAdd);
 
 void PatchMemory(const patchInfo& patch);

@@ -29,6 +29,9 @@ bool EverybodySpeaksOpenRudp();
 void Tick();
 // True while our ready flag should wait for downloads.
 bool HoldReady();
+// What to show the player while the match is held because the two players' patches differ
+// (core/godzilla/patch_match.h); empty when there is nothing to show.
+std::string PatchNotice();
 // The match is loading (room data update after everyone is ready).
 void OnMatchStart();
 // Host file to read instead of the game's own, for a guest path being opened.

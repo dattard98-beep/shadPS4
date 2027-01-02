@@ -24,6 +24,11 @@ std::string g_game_serial;
 std::string patch_file;
 bool patches_applied = false;
 std::vector<patchInfo> pending_patches;
+std::vector<std::string> xml_patch_names;
+
+std::vector<std::string> XmlPatchNames() {
+    return xml_patch_names;
+}
 
 std::string toHex(u64 value, size_t byteSize) {
     std::stringstream ss;
@@ -150,6 +155,7 @@ void ApplyPatchesFromXML(std::filesystem::path path) {
 
                     if (metadataAppElf != g_eboot_name)
                         continue;
+                    bool listed = false;
 
                     auto patchList = it->first_child();
                     for (pugi::xml_node_iterator patchLineIt = patchList.children().begin();
@@ -211,6 +217,13 @@ void ApplyPatchesFromXML(std::filesystem::path path) {
                             .maskOffset = maskOffsetValue,
                         };
                         MemoryPatcher::PatchMemory(patch);
+                        if (!listed) {
+                            listed = true;
+                            if (std::ranges::find(xml_patch_names, currentPatchName) ==
+                                xml_patch_names.end()) {
+                                xml_patch_names.push_back(currentPatchName);
+                            }
+                        }
                     }
                 }
             }

@@ -10,3 +10,11 @@ void Register();
 void Unregister();
 
 } // namespace ImGui::SplitScreenPrompt
+
+// Godzilla online: why a match does not start (the two players' patches differ).
+namespace ImGui::PatchNotice {
+
+void Register();
+void Unregister();
+
+} // namespace ImGui::PatchNotice

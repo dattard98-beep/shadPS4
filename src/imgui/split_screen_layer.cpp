@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <string>
 
 #include <imgui.h>
 
 #include "core/godzilla/split_screen.h"
+#include "core/libraries/np/np_godzilla_mods.h"
 #include "imgui/imgui_layer.h"
 #include "imgui/split_screen_layer.h"
 
@@ -272,3 +274,62 @@ void Unregister() {
 }
 
 } // namespace ImGui::SplitScreenPrompt
+
+namespace ImGui::PatchNotice {
+
+namespace {
+
+constexpr ImGuiWindowFlags Flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                   ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                   ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize;
+
+class NoticeLayer final : public Layer {
+public:
+    void Draw() override {
+        const ImVec2 screen = GetIO().DisplaySize;
+        if (screen.x <= 0.0f || screen.y <= 0.0f) {
+            return; // the window is minimized; text of size 0 stops the emulator
+        }
+        const std::string text = Libraries::Np::GodzillaMods::PatchNotice();
+        if (text.empty()) {
+            return;
+        }
+        const size_t head = text.find('\n');
+        const std::string title = text.substr(0, head);
+        const std::string body = head == std::string::npos ? std::string{} : text.substr(head + 1);
+        const float width = std::min(screen.x * 0.7f, screen.y * 1.2f);
+        const float scale = screen.y / 1080.0f;
+        SetNextWindowPos({screen.x * 0.5f, screen.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+        SetNextWindowSizeConstraints({width, 0.0f}, {width, screen.y});
+        SetNextWindowBgAlpha(0.92f);
+        if (Begin("##godzilla_patch_notice", nullptr, Flags)) {
+            SetWindowFontScale(2.4f * scale);
+            SetCursorPosX(std::max(GetCursorPosX(), (width - CalcTextSize(title.c_str()).x) * 0.5f));
+            TextColored({1.00f, 0.55f, 0.35f, 1.0f}, "%s", title.c_str());
+            SetWindowFontScale(1.5f * scale);
+            PushTextWrapPos(width - 24.0f * scale);
+            TextUnformatted(body.c_str());
+            PopTextWrapPos();
+        }
+        End();
+    }
+
+    bool ShouldKeepDrawing() override {
+        return !Libraries::Np::GodzillaMods::PatchNotice().empty();
+    }
+};
+
+NoticeLayer g_layer;
+
+} // namespace
+
+void Register() {
+    Layer::AddLayer(&g_layer);
+}
+
+void Unregister() {
+    Layer::RemoveLayer(&g_layer);
+}
+
+} // namespace ImGui::PatchNotice

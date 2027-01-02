@@ -25,6 +25,7 @@ void Init(const Vulkan::Instance&, vk::Format, u32) {
     ImGui::ShadNetNotify::Register();
     ImGui::InvitationPrompt::Register();
     ImGui::SplitScreenPrompt::Register();
+    ImGui::PatchNotice::Register();
 }
 bool HandleEvent(const SDL_Event&) {
     return false;

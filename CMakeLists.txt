@@ -885,6 +885,8 @@ set(NET_CORE  src/core/net/guest_net.cpp
               src/core/net/p2p_tcp.cpp
               src/core/net/p2p_tcp.h
               src/core/godzilla/mod_sync.cpp
+              src/core/godzilla/patch_match.cpp
+              src/core/godzilla/patch_match.h
               src/core/godzilla/mod_sync.h
               src/core/godzilla/exact_math.cpp
               src/core/godzilla/exact_math.h

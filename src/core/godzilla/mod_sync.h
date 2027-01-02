@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "core/godzilla/patch_match.h"
 
 namespace Core::Godzilla::ModSync {
 
@@ -53,6 +54,9 @@ public:
     void SetEnabled(bool enabled);
     // File name of the language archive the game uses, e.g. "game_en.pac".
     void SetLanguageFile(const std::string& name);
+    // The patches this game runs, for comparing with the other player's (patch_match.h).
+    // With check false nothing is sent or compared.
+    void SetPatches(std::vector<PatchMatch::Patch> patches, bool check);
 
     // Room state, polled from the matching cache.
     void SetRoom(u32 room_id, u16 my_member_id, u8 my_monster, const std::vector<PeerInfo>& peers);
@@ -70,6 +74,9 @@ public:
 
     // True while the local player should not report ready yet.
     bool HoldReady();
+    // What to tell the player while the match cannot start because the patches of the two
+    // players differ; empty when there is nothing to tell.
+    std::string Notice();
     // Host path to read instead of the game's own file, for a guest path like
     // "/app0/ch01a_00.pac".
     // Each call for a monster file counts as one open; with peek set it only looks (for stat).
