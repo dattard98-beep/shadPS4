@@ -1,21 +1,21 @@
 {
- "version": "0.36.1",
- "notes": "\"Show duplicates\" under the list of mods, to remove patches you have twice. The Patch catalog tab is gone (online patches come with \"Online set\").",
+ "version": "0.36.2",
+ "notes": "\"Show duplicates\" under the list of mods. Adding a patch with only a new name or version label updates the name in your list.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "f83210da1961e2c60d26985bb0e9ca75c998c62b60ad2c1aad873774f32dccd8",
-   "size": 116743
+   "sha256": "9124bc59f421624b4b683c8251d2de21c158c10d2d8aeceab3a03dec384e0141",
+   "size": 116906
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "bf22916fe14a816fb80aef701f7ce2428c9b8988dacabf1ecec2e7b51189e0bd",
-   "size": 198759
+   "sha256": "927b3e8827eb0c4912b41ee67a15abb3c4ece4534dce3dddbc8c2b261cb3aa95",
+   "size": 198922
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "2a84209f0b97869a614320bd00a36cd0b8f697dc13194b2abadd13c9133c0f38",
-   "size": 135108
+   "sha256": "bd1c444d6430dc6aed298c7c05f8eb2694669105734210b9a6eaffba9ab7ffcd",
+   "size": 135271
   }
  }
 }
