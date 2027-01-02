@@ -1,21 +1,21 @@
 {
- "version": "0.33.0",
- "notes": "Online: the hub tells shadPS4 which patches you run, so a newer shadPS4 build can hold a match when the other player's patches differ. Custom maps go into AppData. Older skins are checked once for clashing textures.",
+ "version": "0.34.0",
+ "notes": "Patch catalog. \"Match my friend\" sets your patches to a friend's for one match: what the catalog has is fetched, the rest is switched off, and \"Restore my setup\" puts everything back.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "925f3db107e7dc9053cbaf508a56dcab5600ff24d1c0aa377abe1d90a07611d4",
-   "size": 111764
+   "sha256": "904318d5a9e7744fb99dabc6569c0dee2cbee07a2a2b1ddc4106ae66c1ecdec1",
+   "size": 115385
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "59e14a9cb8aa30b7913b9a5e4586e382f68d641175af54ce290bb0669f855a15",
-   "size": 193780
+   "sha256": "9fa8b58da13e83fa07ca11f1fb25f4a052f1afa1381ab6e5539c808cfd242aa8",
+   "size": 197401
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "cc634b07bdc58e245dcbb6fc7b5fb7cd87172d874968a59c2803d264c5948d48",
-   "size": 130129
+   "sha256": "11cb05b34dbf4403cfd4d81606fd32f69fe41b298d9874eeb0a5b0947b256125",
+   "size": 133750
   }
  }
 }

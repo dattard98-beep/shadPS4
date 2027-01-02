@@ -1,14 +1,15 @@
 GODZILLA MOD HUB
 HOW TO ADD YOUR CHARACTERS AND MAPS TO THE CATALOGS
-A guide for mod makers (hub 0.30.1 and newer)
+A guide for mod makers (hub 0.34.0 and newer)
 
 
 WHAT THIS IS
 
-The Mod Hub has two catalog tabs:
+The Mod Hub has three catalog tabs:
 
   Character catalog   character and skin mods, listed by creator
   Map catalog         the core map packs, then everyone's custom maps
+  Patch catalog       patches that stand alone, such as gameplay changes
 
 Players press Install and the hub downloads the newest version and puts
 it in place. Update shows when you publish a newer one.
@@ -440,6 +441,57 @@ A REAL EXAMPLE
   Attached      Tutorial_Extended_v1.0.zip  (holds Tutorial_extended.pac)
 
   The hub installs it as  custommaps\Custom\Tutorial_extended.pac
+
+
+==========================================================================
+PATCHES
+==========================================================================
+
+The Patch catalog lists patches that stand alone, such as a gameplay
+change. A patch that belongs to one kaiju stays with that kaiju in the
+Character catalog; do not upload it twice.
+
+The Patch catalog is also where "Match my friend" looks. When two players
+have different patches, the hub fetches the ones the catalog has for
+both of them and switches off the ones it does not have, for that match.
+A patch that is in the catalog can always be matched.
+
+Use a repo of its own for patches, published the same way as in PART 1.
+
+
+WHAT GOES IN THE ZIP
+
+  Crystal_Homing_V75.zip
+    CrystalHoming.xml       the patch (a shadPS4 patch file)
+    CREDITS.txt             optional
+
+With custom shaders:
+
+  Void_Glow_v2.zip
+    VoidGlow.xml
+    fs_0x0123456789abcdef_0.spv     shader files keep the names
+    vs_0x0123456789abcdef_0.spv     shadPS4 gave them
+
+- Leave files.json out. The hub writes it.
+- No kaiju files (.pac) and nothing from the game.
+- Upload the patch as you wrote it. Do not upload a copy the hub has
+  already moved to make room on your PC: take your own original file.
+- Keep the Name of the patch the same from version to version. The hub
+  goes by that name to tell that two players have the same patch.
+
+
+WHAT TO TYPE IN THE DESCRIPTION BOX (PATCHES)
+
+  Crystals home in on the other kaiju.
+  Needs: Skin Select 1.9.6
+
+  Ten times the growth in God of Destruction.
+
+
+A TAG EXAMPLE
+
+  Tag     crystal-homing-v75
+  Title   SpaceGodzilla Crystal Homing
 
 
 ==========================================================================
