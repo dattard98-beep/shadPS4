@@ -1,21 +1,21 @@
 {
- "version": "0.31.0",
- "notes": "Older skins are checked once so they no longer show each other's textures. \"Compare with a friend\" says which mod or build differs. The catalogs say why a release is not shown. Clean up of old downloads. A list of what is new.",
+ "version": "0.32.0",
+ "notes": "Custom maps go into shadPS4's custommaps folder in AppData. Older skins are checked once so they no longer show each other's textures. \"Compare with a friend\" says which mod or build differs. The catalogs say why a release is not shown.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "4ec65567be426a5302b769b10dbc2d8410c815946ad9211870dea1751cf4ffd7",
-   "size": 110096
+   "sha256": "4ff49c7c6291dfc5fc08e35c5b855462a654a2e668a3ea95a4ebe94d9eb43c27",
+   "size": 111636
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "36cdeeddb4acc9279fa51ae87e74dc0f280d950b291ef9ca88cdb7983185af78",
-   "size": 192112
+   "sha256": "c57e2cc90c9068e463526a1a7cb4431b21f90c03a792c84dedb6133df31ceffe",
+   "size": 193652
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "80255a7491483c64b3908f57afea11f06ad938d923c60994f03a91e438a4aa86",
-   "size": 128461
+   "sha256": "e62be22a5a7028a47417fa448c82577a50191cc52f7a9fa949406e04c2463444",
+   "size": 130001
   }
  }
 }
