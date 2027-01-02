@@ -1,21 +1,21 @@
 {
- "version": "0.27.0",
- "notes": "Updates itself from now on. New: Check a mod (for mod makers).",
+ "version": "0.28.0",
+ "notes": "New tabs: Character catalog and Map catalog.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "5c53ea06564102433b84e774e63b3a9697fae7c7d07c48361053f18560ab39db",
-   "size": 86365
+   "sha256": "2c6c6dd7121cd30a1a819db276ac4dadd2f7add0319b1c4df16d9d5d4c3d1122",
+   "size": 91757
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "58a1c40f2e4ec20ed5681c8b4c00c24ff796e47c037a7b15caa263287b978127",
-   "size": 168419
+   "sha256": "86e2bfa2cce46acfd3c5fd95a41563d6a505093f0edafcedc951eb13f4970df0",
+   "size": 173810
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "e89d0dec9e83ae82667e493a69b8ff2f66b02d7704b79e1d27da2bd19ec20e7d",
-   "size": 104891
+   "sha256": "0de96a64ba5b7c38c19f029b04ddb459a71851a722233fde604d58d10c75bce2",
+   "size": 110282
   }
  }
 }
