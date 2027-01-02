@@ -1,21 +1,21 @@
 {
- "version": "0.35.1",
+ "version": "0.35.2",
  "notes": "\"Online set\": one button for the same patches as everyone else online. Patch catalog. \"Match my friend\" and \"Restore my setup\".",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "f2dee39625e58e85271b48a23da08aba79ea4faaf2b0005da2b2cc979f0615ce",
-   "size": 116430
+   "sha256": "1fa7869d22971c06d575d11dd2d8131940458282a7da2e20652b28868c4ef32d",
+   "size": 116522
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "48d7cb70b62f1a37b21caa9a743773dc342021ca2a5e2e12f1b2b0c9370397e9",
-   "size": 198446
+   "sha256": "e48c60d355556463555b8923d4e10584c88f19c2fe5be805714809fb38c60eb8",
+   "size": 198538
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "f9007aeb4cd014ac0950eb0cbeb5e58fa6e36638aa3115b6e877f4dfa14ae973",
-   "size": 134795
+   "sha256": "f335f4a1f5ea396aaed2fbee398876e7ac1e23d16577a5bb65f2646a1396f933",
+   "size": 134887
   }
  }
 }
