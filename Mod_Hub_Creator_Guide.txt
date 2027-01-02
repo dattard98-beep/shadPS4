@@ -1,0 +1,465 @@
+GODZILLA MOD HUB
+HOW TO ADD YOUR CHARACTERS AND MAPS TO THE CATALOGS
+A guide for mod makers (hub 0.30.1 and newer)
+
+
+WHAT THIS IS
+
+The Mod Hub has two catalog tabs:
+
+  Character catalog   character and skin mods, listed by creator
+  Map catalog         the core map packs, then everyone's custom maps
+
+Players press Install and the hub downloads the newest version and puts
+it in place. Update shows when you publish a newer one.
+
+Anyone who makes characters, skins or maps for GODZILLA on shadPS4 can
+be listed. You keep your files in your own GitHub repo, as releases. The
+hub reads those releases. Nobody else can change your files, your name
+stays on your work, and you can leave at any time.
+
+In short:
+
+  1. Make a free GitHub repo.
+  2. Publish each character or map as a release with a zip attached.
+  3. Send the repo's address to I_AM_Observer on Discord, once.
+
+GitHub releases are free. Each file can be up to 2 GiB, and there is no
+limit on total size or downloads.
+  https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases
+
+This guide has four parts:
+
+  PART 1   Setup and publishing (the same for characters and maps)
+  PART 2   Characters
+  PART 3   Maps
+  PART 4   Checklist
+
+
+==========================================================================
+PART 1 - SETUP AND PUBLISHING (CHARACTERS AND MAPS)
+==========================================================================
+
+ONE-TIME SETUP
+
+1. Sign in to GitHub. A free account is enough.
+
+2. Create a PUBLIC repository for characters, and another for maps if you
+   make both. Tick "Add a README" so the repo is not empty.
+   Example names: Godzilla-characters, Godzilla-maps
+
+3. Send each repo's address to I_AM_Observer on Discord. The hub only
+   reads repos on its approved list, so that players only get files from
+   known makers. After that, every release you publish appears without
+   anyone else doing anything.
+
+Keep characters and maps in separate repos, and separate from any other
+mod. The hub treats the newest release of the Skin Select and Offline
+Versus repos as the newest version of those mods, so other releases in
+the same repo would confuse it.
+
+One repo holds all of your characters (or all of your maps). You do not
+need one repo per character.
+
+
+PUBLISHING: ONE RELEASE PER VERSION
+
+1. In your repo, open "Releases" and press "Draft a new release".
+2. Fill in the tag, title and description (below).
+3. Press "Add files" / drag the zip into the box at the bottom.
+4. WAIT until the upload has finished and the file is in the list.
+5. Leave "Set as a pre-release" unticked. Press "Publish release".
+
+The fields:
+
+  Tag
+    A short id, then -v and the version. Lower case, no spaces.
+    Type it, then press "Create new tag".
+    Examples:  kiryu-v1.0     harbor-night-v1.0
+
+  Release title
+    The name players see on the card.
+    Example: Kiryu (Tokyo S.O.S.)
+
+  Description, first line
+    One sentence about it. It shows on the card.
+
+  Description, extra lines (each optional, each on its own line)
+    Model: name        who made the model (characters)
+    Needs: ...         what it needs, for example Skin Select 1.9.6
+    Generators: 3      how many generators the map has (maps)
+    Pack: yes          only when the zip holds several maps (maps)
+
+    Examples of each line:
+
+      Model: I_AM_OBSERVER
+      Model: savounited, textures by Zach
+      Model: Jeto, rigged by I_AM_OBSERVER
+
+      Needs: Skin Select 1.9.6
+      Needs: Skin Select 1.9.6, Offline Versus 0.35
+      Needs: Kaiju Collection
+      Needs: the Custom Maps build of shadPS4
+
+      Generators: 3
+      Generators: 0
+
+      Pack: yes
+
+    Rules for these lines:
+    - Start the line with the word and a colon, spelled as above.
+    - One per line, after the first sentence. Order does not matter.
+    - Whatever follows the colon is shown on the card as you typed it.
+    - Generators: write just the number. 0 means the map has none, so
+      it is for VS MODE only.
+    - Pack: this only tells players whether the zip holds ONE map or
+      SEVERAL.
+        One map in the zip       write no Pack line at all
+        Several maps in the zip  add the line  Pack: yes
+      The card then says "pack". It is a label only: it does not change
+      where the files are installed. There is no need to ever write
+      "Pack: no"; leaving the line out means the same.
+    - Leave out the lines that do not apply. Do not write "Model: none".
+
+  Attached file
+    A .zip. See "Attach a zip" below.
+
+  Attached picture (optional)
+    A file named preview.png (PNG only, 3 MB at most). It shows at the
+    top of the card. A wide picture, about 450 x 200, fits best.
+
+The tag ties versions together. Keep the part before -v the same for
+every version of one character or map, and never reuse it for another.
+
+
+ATTACH A ZIP, NOT THE BARE FILE
+
+The hub only takes .zip files. A release with a bare .pac or .map
+attached is skipped and does not appear.
+
+There is a second reason. GitHub changes some file names on upload. A
+file named Tutorial_extended.pac came out as Tutorial.extended.pac.
+Inside a zip the name stays exactly as you made it.
+
+Attach the zip to the release. Do not upload it to the repo's file list:
+GitHub blocks files over 100 MiB there, and the hub does not look there.
+
+
+UPDATING
+
+Publish a new release with the same id and a higher version.
+Example: kiryu-v1.1 after kiryu-v1.0
+
+- Leave old releases in place. Players who want an earlier version can
+  still get it from your page.
+- To pull a bad version, delete that release. The hub falls back to the
+  next highest.
+- To test before players see it, tick "Set as a pre-release". The hub
+  skips pre-releases and drafts.
+
+
+WHAT THE HUB DOES WITH A RELEASE
+
+- It installs data files only. Nothing from a catalog is run as a program.
+- It checks each download against the checksum GitHub reports.
+- It credits you. Your name is the heading your work sits under, with a
+  link to your repo.
+- A release with a wrong tag format, or with no .zip attached, is left
+  out of the list. Nothing else breaks.
+
+To leave the catalog, ask to be taken off the list or make the repo
+private.
+
+
+==========================================================================
+PART 2 - CHARACTERS
+==========================================================================
+
+WHAT GOES IN THE ZIP
+
+One character per release. The zip is the same one players add with
+"Add a mod" today. Any of these works:
+
+  a Skin Select skin pack
+  a Skin Select character pack
+  a kaiju file, for example ch05a_00.pac (plus its patch .xml if it
+  has one)
+
+Install downloads the zip and hands it to "Add a mod".
+
+
+HOW TO LAY OUT A CHARACTER ZIP
+
+Keep everything at the top of the zip. No game folders, no eboot.
+
+A kaiju file by itself:
+
+  superdragon_v7.zip
+    ch05a_00.pac
+
+A kaiju file that comes with a patch:
+
+  Kiryu_v1.0.zip
+    ch12a_00.pac            the kaiju file, with its normal game name
+    Kiryu_AbsoluteZero.xml  its patch (a shadPS4 patch file)
+    CREDITS.txt             optional: who made what
+
+A kaiju file with a patch and custom shaders:
+
+  MinusOne_v2.1.zip
+    ch02a_00.pac
+    MinusOne_Glow.xml
+    fs_0x0123456789abcdef_0.spv     shader files keep the names
+    vs_0x0123456789abcdef_0.spv     shadPS4 gave them
+    CREDITS.txt
+
+What happens to each file:
+
+  chNNa_00.pac   becomes the skin or character. The number NN says which
+                 kaiju it is built on (05 = King Ghidorah), so do not
+                 rename the file.
+  .xml patch     is installed together with the character. If it clashes
+                 with another mod's patch, the hub moves it so both work.
+  .spv shaders   go into shadPS4's shader folder.
+  .txt           is kept as the credits of the character.
+
+Rules:
+
+- One kaiju file per zip. Two in one zip are offered to the player as two
+  separate skins, and the catalog card only describes one.
+- Put in only the patch that belongs to this character.
+- A Skin Select skin pack or character pack is already laid out right.
+  Attach the zip the Skin Select tool made, unchanged.
+
+
+SKIN OR CHARACTER OF ITS OWN
+
+For a kaiju file, the player chooses when adding:
+
+  Skin                  sits on the skin bar of the kaiju it is built on.
+                        The health bar keeps that kaiju's name.
+  Character of its own  gets its own row at the end of the kaiju lists
+                        and its own name on the health bar.
+
+The player types the name. It can be changed later with Edit, and a skin
+can be made a character later with "Make it a character".
+
+A ready-made character pack installs as a character under the name you
+gave it.
+
+Say in the first line of the description which kaiju it is built on, so
+players know where a skin will appear.
+Example: Destoroyah in his Super Dragon form. Built on King Ghidorah's slot.
+
+For online play, both players need the same character.
+
+
+TEXTURE NAMES: NOTHING TO DO
+
+The game keeps one texture under each name. Two skins with different
+textures under the same name (for example two King Ghidorah skins that
+both carry pl05_color.dds) used to show each other's textures.
+
+From hub 0.30.0 you do not have to rename anything. After a player adds
+your character, the hub gives each such texture a name of its own inside
+the player's Skin Select. Your zip is not changed.
+
+
+WHAT TO TYPE IN THE DESCRIPTION BOX (CHARACTERS)
+
+Type it exactly like this, one thing per line. The first line is the
+sentence on the card. The lines that start with a word and a colon are
+read by the hub.
+
+Simple:
+
+  Destoroyah in his Super Dragon form. Built on King Ghidorah's slot.
+  Model: I_AM_OBSERVER
+  Needs: Skin Select 1.9.6
+
+With a patch:
+
+  Kiryu with the absolute zero cannon. Built on Type-3 Kiryu's slot.
+  Model: savounited
+  Needs: Skin Select 1.9.6, Offline Versus 0.35
+
+Without the optional lines:
+
+  Gojira 1954 in black and white. Built on Godzilla (1964)'s slot.
+
+Do not put the version in the description; it comes from the tag.
+
+
+A REAL EXAMPLE
+
+  Tag           destoroyah-super-dragon-v7
+  Title         Destoroyah (Super Dragon Form)
+  Description   Destoroyah in his Super Dragon form. Built on King
+                Ghidorah's slot.
+                Model: I_AM_OBSERVER
+                Needs: Skin Select 1.9.6
+  Attached      superdragon_v7.zip  (holds ch05a_00.pac)
+
+
+==========================================================================
+PART 3 - MAPS
+==========================================================================
+
+Custom maps need the Custom Maps build of shadPS4.
+
+
+WHERE THE HUB PUTS MAPS
+
+The hub finds the custom maps folder of shadPS4 on each player's PC.
+On Windows it is:
+
+  C:\Users\<you>\AppData\Roaming\shadPS4\custommaps
+
+with these folders inside:
+
+  GDAMMR                 core map pack
+  STE                    core map pack
+  Unleashed              core map pack
+  War of the Monsters    core map pack
+  Times                  time of day settings for the maps
+  Music                  music for each map
+  Custom                 YOUR MAPS GO HERE
+
+The first six belong to the core packs of the Custom Maps project. The
+Map catalog lists those first, then the custom maps by maker.
+
+
+YOUR MAPS GO IN "Custom"
+
+The hub puts them there whatever the zip looks like: loose files, a
+folder of your own, or a folder named Custom all end up under
+custommaps\Custom.
+
+- Put the map's files straight in the zip, or in one folder of your own.
+- A zip that holds a folder named GDAMMR, STE, Unleashed, War of the
+  Monsters, Times or Music is refused. Those belong to the core packs.
+- A file that is already in Custom from another map is never overwritten.
+  The second map is refused and the hub says which file is in the way.
+  Give your files names nobody else is likely to use.
+- Files a map may bring: .map .pac .txt .json .ini .png .jpg, and sound
+  as .at9 .wav .ogg .mp3 .sgd .sgb .sab. Anything else is refused.
+
+Players do not copy anything by hand. The hub puts the files in place and
+takes them out again with "Remove".
+
+
+HOW TO LAY OUT A MAP ZIP
+
+One map, files at the top of the zip:
+
+  Tutorial_Extended_v1.0.zip
+    Tutorial_extended.pac
+
+    installs as   custommaps\Custom\Tutorial_extended.pac
+
+One map with several files, in a folder of your own:
+
+  Harbor_Night_v1.0.zip
+    HarborNight\
+      harbor_night.pac
+      harbor_night.txt
+      harbor_night.png
+
+    installs as   custommaps\Custom\HarborNight\harbor_night.pac  ...
+
+A small pack of your own maps (add "Pack: yes" to the description):
+
+  MyPack_v1.0.zip
+    MyPack\
+      city_ruins.pac
+      ice_field.pac
+      volcano.pac
+
+    installs as   custommaps\Custom\MyPack\city_ruins.pac  ...
+
+A folder named Custom at the top is also fine; it ends up in the same
+place. Do not name a top folder after a core pack.
+
+
+BIG PACKS IN SEVERAL PARTS
+
+GitHub takes files up to 2 GiB each, and a release can hold many files.
+A pack bigger than that goes up as several zips on ONE release:
+
+  MyPack part 1.zip
+  MyPack part 2.zip
+  MyPack part 3.zip
+
+- Attach every part to the same release. Do not make one release per part.
+- Keep each part under 2 GiB.
+- Each part must be a normal zip that opens by itself. Do not use a split
+  archive (.z01, .001) where the parts only open together.
+- Number the parts in the file name. The hub reads them in that order.
+- Every part uses the same top folder inside (MyPack\...).
+
+The hub downloads every part, then installs the pack whole or not at all.
+Players see one entry with the total size.
+
+
+WHAT TO TYPE IN THE DESCRIPTION BOX (MAPS)
+
+One thing per line. The first line is the sentence on the card.
+
+One custom map:
+
+  The tutorial stage, extended.
+  Generators: 3
+
+A custom map with no generators:
+
+  A night harbor for VS MODE.
+  Generators: 0
+
+A pack of your own maps:
+
+  Three maps: city ruins, ice field and volcano.
+  Pack: yes
+  Generators: 3
+
+
+BEFORE YOU PUBLISH A MAP
+
+- Load the map in VS MODE and in God of Destruction once.
+- If the map has generators, check that every pad can be reached and none
+  hangs over water.
+- A map with no generators ends a God of Destruction match at once, so
+  write "Generators: 0" in the description. The card shows the number.
+
+
+A REAL EXAMPLE
+
+  Tag           tutorial-extended-v1.0
+  Title         Tutorial Map (Extended)
+  Description   The tutorial stage, extended.
+                Generators: 3
+  Attached      Tutorial_Extended_v1.0.zip  (holds Tutorial_extended.pac)
+
+  The hub installs it as  custommaps\Custom\Tutorial_extended.pac
+
+
+==========================================================================
+PART 4 - CHECKLIST
+==========================================================================
+
+[ ] Public repo just for characters, or just for maps
+[ ] Repo address sent to I_AM_Observer
+[ ] One release per version, one character or map (or pack) per release
+[ ] Tag looks like  name-v1.0  (lower case, no spaces)
+[ ] A .zip attached, and the upload finished before you pressed Publish
+[ ] Not a draft, not a pre-release
+[ ] Characters: "Model:" and "Needs:" lines, and which kaiju it is built on
+[ ] Maps: "Generators: N" line; "Pack: yes" for a pack
+[ ] Optional: preview.png attached (PNG only)
+
+
+QUESTIONS
+
+Ask I_AM_Observer on Discord. If a release does not show up in the hub,
+check these first: the tag format, that a .zip is attached, and that the
+release is published and not a draft or pre-release. Then press Refresh
+in the catalog tab.
