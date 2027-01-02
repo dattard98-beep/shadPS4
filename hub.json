@@ -1,21 +1,21 @@
 {
- "version": "0.28.1",
- "notes": "Map packs that come in several parts install in one go.",
+ "version": "0.28.2",
+ "notes": "Map catalog: core packs in their own folders (with Times and Music), other makers' maps in Custom.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "5d32e018eb5c0d6e330ba140d78ef097c77db804d0c50a42886316adfe0c3a9b",
-   "size": 92319
+   "sha256": "3548305a6d0f7d7e0fc167f5158a77ffc893b133c209e45190c0b1a845accd76",
+   "size": 92814
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "3ad68f49763f46df9bacb9a32b05cf2dd60aec79e68cf7708f4e7c95794de25b",
-   "size": 174375
+   "sha256": "bb248edf8c71a316688a4328f37b11c7f0cf72b85a624d6d1094494ee37c1cf8",
+   "size": 174871
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "077b40e46ef32a9850032e97ea865e1a4b5efed65b4bfa3555b8edf26f188de4",
-   "size": 110848
+   "sha256": "57976108fc241ab5a91e0ff8d3f6f1a06ef298dac3abeb81c90e78276c897de5",
+   "size": 111345
   }
  }
 }
