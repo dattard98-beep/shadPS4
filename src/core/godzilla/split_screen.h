@@ -24,7 +24,9 @@
 // the stage as possible. The overlay shows the time, the share of the buildings destroyed and
 // points for them; the best of each stage and tier are kept in destruction_scores.txt.
 //
-// Set GZ_SPLIT=0 to switch it off, GZ_SPLIT=box for two uncropped 16:9 pictures.
+// Settings: godzilla_split.txt in the user folder, lines "layout=fill|box|off" and "fps=60|30"
+// (30: each view at half the rate, lighter on the PC); the environment variables GZ_SPLIT
+// (0, box) and GZ_SPLIT_FPS (30) come first when they are set.
 
 #pragma once
 

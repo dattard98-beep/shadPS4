@@ -1399,9 +1399,25 @@ void Emit(SiteId id, Stub& stub) {
     }
 }
 
+// A setting of split screen: the environment variable if it is set, else the line "<key>=<value>"
+// of godzilla_split.txt in the user folder (the Mod Hub's Game options write it), else nothing.
+std::string Setting(const char* variable, std::string_view key) {
+    if (const char* text = std::getenv(variable); text && *text) {
+        return text;
+    }
+    std::ifstream file{Common::FS::GetUserPath(Common::FS::PathType::UserDir) /
+                       "godzilla_split.txt"};
+    for (std::string line; file && std::getline(file, line);) {
+        std::erase_if(line, [](char c) { return c == ' ' || c == '\r' || c == '\t'; });
+        if (line.size() > key.size() && line.starts_with(key) && line[key.size()] == '=') {
+            return line.substr(key.size() + 1, 16);
+        }
+    }
+    return {};
+}
+
 Layout ReadLayout() {
-    const char* text = std::getenv("GZ_SPLIT");
-    const std::string_view value = text ? text : "";
+    const std::string value = Setting("GZ_SPLIT", "layout");
     if (value == "0" || value == "off") {
         return Layout::Off;
     }
@@ -1637,9 +1653,7 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     g_layout = layout;
     g_destruction = destruction;
     g_pause_sites = pause;
-    if (const char* rate = std::getenv("GZ_SPLIT_FPS"); rate && std::string_view{rate} == "30") {
-        g_double = false;
-    }
+    g_double = Setting("GZ_SPLIT_FPS", "fps") != "30";
     g_skins_ready = true;
     *message = fmt::format(
         "split screen: ready with Offline Versus {} (VS MODE - Split Screen{})", versus.name,
