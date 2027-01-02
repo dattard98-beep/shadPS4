@@ -1,21 +1,21 @@
 {
- "version": "0.30.0",
- "notes": "One name, one texture: after a skin or character is added, textures that shared a name with a different one get their own, so skins no longer show each other's textures.",
+ "version": "0.30.1",
+ "notes": "One name, one texture: after a skin or character is added, textures that shared a name with a different one get their own, so skins no longer show each other's textures. Core map packs are listed in a fixed order.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "934a40df958d381581d9c64f1919a1b63a75794827e4ab4714df213760b1c82b",
-   "size": 98974
+   "sha256": "3f669bb592835e3d87949b33bb72fda2d5b7029ea719a8502fe4b4ca58124570",
+   "size": 99088
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "c6c8bb52d70d786005cc30cc2e7277aee7890a75659b62d8ed12867e15da96e6",
-   "size": 180990
+   "sha256": "0b619686ae8af649b1ac8423ad0f9cdd840b293ceb0092159b0d897d2952f100",
+   "size": 181104
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "c979c1f0d5377a80e4b5fe087f5142d431aba3608ea93963f13836d6f18cbea9",
-   "size": 117339
+   "sha256": "e3352f494562aba8d279c95109e7c1421cfaca10bf48dcb621abcd2e4a0f9893",
+   "size": 117453
   }
  }
 }
