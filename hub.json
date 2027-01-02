@@ -1,21 +1,21 @@
 {
- "version": "0.35.3",
- "notes": "\"Online set\": one button for the same patches as everyone else online. Patch catalog. \"Match my friend\" and \"Restore my setup\".",
+ "version": "0.36.0",
+ "notes": "The Patch catalog tab is gone (online patches come with the \"Online set\" button). No more \"Open the creator's page\" button in the Character and Map catalogs.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "fdfb708c28b9da1d9f05d3dff3cc9c76eac23d593e42176ed856ad44fa569f15",
-   "size": 116954
+   "sha256": "0782ef4debb55c042b38c389fe913747ef26a033ef4b49cebff730b4a2763600",
+   "size": 116408
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "f4e358a435233c9852abc1a7e0902a843801a779dccff31b90ce5894991c5610",
-   "size": 198970
+   "sha256": "b1c39aa14ca07cabcf47616f6470a12f4f3e2a0b945c6b85ee2bb2c8cfb35561",
+   "size": 198424
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "68809180c08d1ed858cffbd5fdde0008132d81f6f55d992f0ed0dd7031fb8710",
-   "size": 135319
+   "sha256": "4e97d7ee4ffb1246855973b080298fed56f5c120a14af6b3f4f2542c5c0b3808",
+   "size": 134773
   }
  }
 }
