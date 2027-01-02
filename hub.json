@@ -1,21 +1,21 @@
 {
- "version": "0.30.2",
- "notes": "Skins get their own texture names after they are added, so they no longer show each other's textures. Core map packs in a fixed order. A button on the catalog tabs opens the guide for makers.",
+ "version": "0.31.0",
+ "notes": "Older skins are checked once so they no longer show each other's textures. \"Compare with a friend\" says which mod or build differs. The catalogs say why a release is not shown. Clean up of old downloads. A list of what is new.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "f2f21fd1ed6bb95d1ec2368f05c004c06782d33d5617775243588c2df1dd17ae",
-   "size": 105761
+   "sha256": "4ec65567be426a5302b769b10dbc2d8410c815946ad9211870dea1751cf4ffd7",
+   "size": 110096
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "d8b9c0dbcbb55af9b48eabd8b9858007814e909d2d941def410ea43367f2b4a4",
-   "size": 187777
+   "sha256": "36cdeeddb4acc9279fa51ae87e74dc0f280d950b291ef9ca88cdb7983185af78",
+   "size": 192112
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "ee6eaa032a4fc253e2196090c9cab78ce7cbd46188a5171b7b91f222c489d51c",
-   "size": 124126
+   "sha256": "80255a7491483c64b3908f57afea11f06ad938d923c60994f03a91e438a4aa86",
+   "size": 128461
   }
  }
 }
