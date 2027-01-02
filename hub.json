@@ -1,21 +1,21 @@
 {
- "version": "0.32.1",
- "notes": "Custom maps go into shadPS4's custommaps folder in AppData. Older skins are checked once so they no longer show each other's textures. \"Compare with a friend\" says which mod or build differs. The catalogs say why a release is not shown.",
+ "version": "0.33.0",
+ "notes": "Online: the hub tells shadPS4 which patches you run, so a newer shadPS4 build can hold a match when the other player's patches differ. Custom maps go into AppData. Older skins are checked once for clashing textures.",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "6ec42f1fbd1930583789462d3054bb93699cd3f7a9b2248e075edef674bfd026",
-   "size": 110360
+   "sha256": "925f3db107e7dc9053cbaf508a56dcab5600ff24d1c0aa377abe1d90a07611d4",
+   "size": 111764
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "b5e9b912cbef792f219efd8b780815770e376e97d5579815a6b5df052cf73473",
-   "size": 192376
+   "sha256": "59e14a9cb8aa30b7913b9a5e4586e382f68d641175af54ce290bb0669f855a15",
+   "size": 193780
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "6ff124c043b0f593cba324b3810ce27641f36daae22831879a3fc22803208da2",
-   "size": 128725
+   "sha256": "cc634b07bdc58e245dcbb6fc7b5fb7cd87172d874968a59c2803d264c5948d48",
+   "size": 130129
   }
  }
 }
