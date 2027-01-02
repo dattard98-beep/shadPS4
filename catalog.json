@@ -1,8 +1,13 @@
 {
- "characters": [],
+ "characters": [
+  {
+   "repo": "dattard98-beep/Godzilla-characters",
+   "name": "I_AM_Observer"
+  }
+ ],
  "maps": [
   {
-   "repo": "dattard98-beep/shadPS4",
+   "repo": "dattard98-beep/Godzilla-maps",
    "name": "I_AM_Observer"
   }
  ]
