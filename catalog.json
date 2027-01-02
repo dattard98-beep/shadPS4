@@ -1,4 +1,9 @@
 {
  "characters": [],
- "maps": []
+ "maps": [
+  {
+   "repo": "dattard98-beep/shadPS4",
+   "name": "I_AM_Observer"
+  }
+ ]
 }
