@@ -24,6 +24,7 @@
 #include "common/logging/log.h"
 #include "common/scope_exit.h"
 #include "common/singleton.h"
+#include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/devices/console_device.h"
 #include "core/file_sys/devices/deci_tty_device.h"
 #include "core/file_sys/devices/logger.h"
@@ -35,10 +36,10 @@
 #include "core/file_sys/devices/zero_device.h"
 #include "core/file_sys/directories/normal_directory.h"
 #include "core/file_sys/directories/pfs_directory.h"
-#include "core/file_sys/backends/host_fs.h"
 #include "core/file_sys/fs.h"
 #include "core/godzilla/mod_fighters.h"
 #include "core/godzilla/settings_rows.h"
+#include "core/godzilla/split_screen.h"
 #include "core/godzilla/weather.h"
 #include "core/libraries/kernel/file_system.h"
 #include "core/libraries/kernel/orbis_error.h"
@@ -271,6 +272,12 @@ s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
     std::optional<std::filesystem::path> mod_redirect;
     if (read && !create) {
         mod_redirect = Libraries::Np::GodzillaMods::Redirect(file->m_guest_name);
+        if (!mod_redirect) {
+            // Godzilla offline: the same kaiju twice, in different skins.
+            mod_redirect = Core::Godzilla::SplitScreen::SkinRedirect(
+                file->m_guest_name,
+                [&](const std::string& guest) { return mnt->GetHostPath(guest); }, false);
+        }
         if (!write && !rdwr && !truncate) {
             if (auto copy = Core::Godzilla::SettingsRows::OnOpen(
                     path, mod_redirect.value_or(file->m_host_name), mod_redirect.has_value())) {
@@ -1055,7 +1062,12 @@ s32 PS4_SYSV_ABI posix_stat(const char* path, OrbisKernelStat* sb) {
         }
         sb->st_ino = fst.inode;
         sb->st_size = static_cast<s64>(fst.size);
-        if (const auto redirected = Libraries::Np::GodzillaMods::PeekRedirect(path)) {
+        auto redirected = Libraries::Np::GodzillaMods::PeekRedirect(path);
+        if (!redirected) {
+            redirected = Core::Godzilla::SplitScreen::SkinRedirect(
+                path, [&](const std::string& guest) { return mnt->GetHostPath(guest); }, true);
+        }
+        if (redirected) {
             std::error_code size_ec;
             const auto size = fs::file_size(*redirected, size_ec);
             if (!size_ec) {

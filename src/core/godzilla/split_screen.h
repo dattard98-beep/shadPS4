@@ -28,7 +28,11 @@
 
 #pragma once
 
+#include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include "core/godzilla/exact_math.h"
 
@@ -91,6 +95,18 @@ Layout GetLayout();
 
 // The VS MODE menu has a "Destruction" row under "Split Screen".
 bool HasDestructionRow();
+
+// Offline Versus (with or without split screen) with the same kaiju picked more than once in
+// different skins of Kaiju Skin Select: each fighter gets the skin that was on when it was picked.
+// The mod keeps one skin per kaiju, so the game asks for the last one for all of them; the game
+// opens one file per fighter, in their order. Gives the file to read in place of the one the game
+// opens at `guest_path`, if it is another: the first fighter's skin as it is, the next different
+// one as a copy with its model and textures renamed (see mirror_patch.h), or the game would show
+// the first for both. `host_of` gives the file on this PC for a path of the game; `peek` only asks,
+// for the size, and does not count as the game opening it.
+std::optional<std::filesystem::path> SkinRedirect(
+    std::string_view guest_path,
+    const std::function<std::filesystem::path(const std::string&)>& host_of, bool peek);
 
 // Hooks the game's code (version 01.01). False, with nothing changed, if any of it is not as
 // expected.

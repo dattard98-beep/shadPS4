@@ -22,6 +22,9 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "core/godzilla/aspect.h"
+#include "core/godzilla/mirror_patch.h"
+#include "core/godzilla/pac.h"
+#include "core/godzilla/skin_select.h"
 #include "core/godzilla/split_screen.h"
 
 namespace Core::Godzilla::SplitScreen {
@@ -72,6 +75,8 @@ constexpr u64 OfflineVersusSettings = 0xf3ff90; // -> [3]: the difficulty
 constexpr u64 ToMainMenu = 0x42cd60;            // loads a menu after a battle and gives its number
 constexpr u64 ToVsMenu = 0x438200;
 constexpr u64 OfflineVersusPicks = 0xf3eb02; // Offline Versus: kaiju picked so far
+constexpr u64 OfflineVersusKinds = 0xf3eb04; // and which, 16 bits each
+constexpr u64 OfflineVersusRows = 0xf3eb84;  // and, a byte each, 24 and up: a custom character
 constexpr u64 OfflineVersusMatch = 0xf3eb98; // Offline Versus: a match is on
 
 constexpr u64 FighterNames = 0xe13e5c; // as the gauges show them
@@ -215,6 +220,17 @@ struct Run {
     u32 best_points = 0;
 };
 Run g_run;
+
+// Offline Versus: the file number and the skin letter of each kaiju as it was picked.
+struct PickedSkin {
+    u8 file = 0; // the NN of chNNa_00.pac
+    char letter = 'a';
+};
+std::mutex g_skins_mutex;
+std::array<PickedSkin, 4> g_skins;
+u8 g_skins_count = 0;
+std::array<u8, 100> g_skin_opens{}; // files the game opened for each number, this match
+bool g_skins_ready = false;
 
 std::mutex g_prompt_mutex;
 Prompt g_prompt;
@@ -645,9 +661,34 @@ PS4_SYSV_ABI bool OnOurRow(u32 row) {
 }
 
 // In place of the stage and kaiju screens' call that reads the controller.
+// Offline Versus' list of kaiju: keeps the skin each kaiju has at the moment it is picked.
+void NoteSkins() {
+    if (At<u8>(OfflineVersusChosen) == 0 || At<s32>(Online) != 0) {
+        return;
+    }
+    const u8 picks = std::min<u8>(At<u8>(OfflineVersusPicks), u8(g_skins.size()));
+    std::scoped_lock lock{g_skins_mutex};
+    if (picks == 0 && g_skins_count != 0) {
+        MirrorPatch::Reset();
+    }
+    for (u8 n = g_skins_count; n < picks; ++n) {
+        const u8 row = At<u8>(OfflineVersusRows + n);
+        const u16 kind = At<u16>(OfflineVersusKinds + 2 * n);
+        const u8 file = row >= 24 && row < 100 ? row : u8(kind < 100 ? kind : 0);
+        g_skins[n] = {file, SkinSelect::Letter(file)};
+        LOG_INFO(Core, "Godzilla skins: fighter {} is kaiju {} with skin {}", n + 1, file,
+                 g_skins[n].letter);
+    }
+    g_skins_count = picks;
+    if (picks == 0) {
+        g_skin_opens.fill(0);
+    }
+}
+
 PS4_SYSV_ABI void OnSelectInput(u64 menu) {
     if (g_session != Session::Joined || At<u8>(OfflineVersusChosen) == 0) {
         MenuInput(menu);
+        NoteSkins();
         return;
     }
     // The call reads the first controller: for player 2's pick, put the second in its place.
@@ -663,6 +704,7 @@ PS4_SYSV_ABI void OnSelectInput(u64 menu) {
     if (second) {
         swap();
     }
+    NoteSkins();
     // Coming back from here or from the battle, the VS menu opens the stage list again.
     g_next_round = true;
     const u16 state = Field<u16>(menu, MenuState);
@@ -765,6 +807,14 @@ PS4_SYSV_ABI u32 OnNextMenu() {
     }
     // Also when the battle was left from its pause menu.
     g_run.on = false;
+    {
+        std::scoped_lock lock{g_skins_mutex};
+        if (g_skins_count != 0 && At<s32>(Online) == 0) {
+            MirrorPatch::Reset();
+        }
+        g_skins_count = 0;
+        g_skin_opens.fill(0);
+    }
     return Guest<PS4_SYSV_ABI u32 (*)()>(ours ? ToVsMenu : ToMainMenu)();
 }
 
@@ -1243,6 +1293,97 @@ bool HasDestructionRow() {
     return g_destruction;
 }
 
+std::optional<std::filesystem::path> SkinRedirect(
+    std::string_view guest_path,
+    const std::function<std::filesystem::path(const std::string&)>& host_of, bool peek) {
+    // "/app0/chNNx_00.pac"
+    const auto slash = guest_path.find_last_of('/');
+    const std::string_view name =
+        guest_path.substr(slash == std::string_view::npos ? 0 : slash + 1);
+    if (!g_skins_ready || name.size() != 12 || !name.starts_with("ch") ||
+        !name.ends_with("_00.pac") || name[2] < '0' || name[2] > '9' || name[3] < '0' ||
+        name[3] > '9' || name[4] < 'a' || name[4] > 'y') {
+        return std::nullopt;
+    }
+    const u8 file = u8((name[2] - '0') * 10 + (name[3] - '0'));
+    if (At<s32>(Online) != 0 ||
+        (At<u8>(OfflineVersusMatch) == 0 && At<u8>(OfflineVersusChosen) == 0)) {
+        return std::nullopt;
+    }
+    std::scoped_lock lock{g_skins_mutex};
+    // The fighters with this kaiju, in their order.
+    std::array<u8, 4> with{};
+    u32 count = 0;
+    bool differ = false;
+    for (u8 n = 0; n < g_skins_count; ++n) {
+        if (g_skins[n].file == file) {
+            differ |= count != 0 && g_skins[n].letter != g_skins[with[0]].letter;
+            with[count++] = n;
+        }
+    }
+    if (count < 2 || !differ) {
+        return std::nullopt; // one skin for all of them: as the game asks
+    }
+    const u32 turn = g_skin_opens[file] % count;
+    if (!peek) {
+        ++g_skin_opens[file];
+    }
+    const u8 fighter = with[turn];
+    const char first = g_skins[with[0]].letter;
+    const char letter = g_skins[fighter].letter;
+    std::string wanted{guest_path};
+    wanted[wanted.size() - 8] = letter;
+    const std::filesystem::path own = host_of(wanted);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(own, ec)) {
+        return std::nullopt;
+    }
+    if (letter == first) {
+        if (!peek) {
+            MirrorPatch::SetSlot(fighter, 0);
+            LOG_INFO(Core,
+                     "Godzilla skins: fighter {} reads its skin {} where the game asks for {}",
+                     fighter + 1, letter, name);
+        }
+        return letter == name[4] ? std::nullopt : std::optional{own};
+    }
+    // Another skin than the first fighter's: under other names, or the game shows the first
+    // one's model and textures for both. There is one set of other names, so a third skin of
+    // the same kaiju looks like the first.
+    if (!MirrorPatch::Active()) {
+        return std::nullopt;
+    }
+    for (u32 earlier = 1; earlier < turn; ++earlier) {
+        const char other = g_skins[with[earlier]].letter;
+        if (other != first && other != letter) {
+            return std::nullopt;
+        }
+    }
+    const auto size = std::filesystem::file_size(own, ec);
+    const auto time = std::filesystem::last_write_time(own, ec).time_since_epoch().count();
+    const std::filesystem::path out =
+        Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "mod_cache" / "local" /
+        fmt::format("{}.{:x}-{:x}.mirror5.pac", own.filename().string(), u64(size), u64(time));
+    if (!std::filesystem::exists(out, ec)) {
+        std::filesystem::create_directories(out.parent_path(), ec);
+        const auto source = PacArchive::Open(own);
+        std::string error;
+        if (!source || !BuildRenamedPac(*source, out, &error)) {
+            LOG_WARNING(Core, "Godzilla skins: {} cannot get its own names ({}); both look alike",
+                        own.filename().string(), source ? error : "unreadable file");
+            return std::nullopt;
+        }
+    }
+    if (!peek) {
+        MirrorPatch::SetSlot(fighter, 'z');
+        LOG_INFO(Core,
+                 "Godzilla skins: fighter {} reads its skin {} where the game asks for {}, as a "
+                 "copy with its own names",
+                 fighter + 1, letter, name);
+    }
+    return out;
+}
+
 bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string* message) {
     for (auto& view : g_buffer_views) {
         view.store(FullScreen, std::memory_order_relaxed);
@@ -1340,6 +1481,7 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     code[Sites[RowHelp].address - LinkBase + 3] = 0x72; // jne -> jb
     g_layout = layout;
     g_destruction = destruction;
+    g_skins_ready = true;
     *message = fmt::format(
         "split screen: ready with Offline Versus {} (VS MODE - Split Screen{})", versus.name,
         destruction ? " and Destruction" : "; no Destruction: another patch has its places");
