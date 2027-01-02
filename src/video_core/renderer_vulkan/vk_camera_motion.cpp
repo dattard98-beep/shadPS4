@@ -153,7 +153,7 @@ CameraMotion::CameraMotion(const Instance& instance_, Scheduler& scheduler_,
 CameraMotion::~CameraMotion() = default;
 
 float CameraMotion::VerticalFov() const noexcept {
-    return 2.0f * std::atan(1.0f / current.proj[1]);
+    return 2.0f * std::atan(1.0f / std::abs(current.proj[1]));
 }
 
 float CameraMotion::Near() const noexcept {
@@ -240,7 +240,8 @@ void CameraMotion::OnConstants(const float* data) {
     frame_has_camera = true;
 }
 
-void CameraMotion::OnGodzillaConstants(const float* data, float z_scale, float z_offset) {
+void CameraMotion::OnGodzillaConstants(const float* data, float z_scale, float z_offset,
+                                       bool y_up) {
     if (frame_has_camera) {
         return;
     }
@@ -263,7 +264,14 @@ void CameraMotion::OnGodzillaConstants(const float* data, float z_scale, float z
                 inverse[column * 4 + row] * (column == 2 ? -1.0f : 1.0f);
         }
     }
-    current.proj = {proj[0], proj[5], z_offset - z_scale * proj[10], z_scale * proj[14]};
+    // The motion pass takes row 0 for the top of the view. Godzilla draws its scene the other way
+    // up (a viewport with a positive y scale; the display pass turns it over), and a negative y
+    // scale of the projection says exactly that to the pass: view y from the row, and the row of
+    // the previous position. Without it every vertical motion had the wrong sign and a turning
+    // camera the wrong horizontal motion above and below the middle (measured on a capture:
+    // 3.7 pixels median error, 0.7 with the rows the right way up).
+    current.proj = {proj[0], y_up ? -proj[5] : proj[5], z_offset - z_scale * proj[10],
+                    z_scale * proj[14]};
     current.valid = true;
     far_plane = data[73];
     render_size = {u32(data[74]), u32(data[75])};

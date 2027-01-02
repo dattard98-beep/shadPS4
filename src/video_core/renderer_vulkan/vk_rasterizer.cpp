@@ -1038,7 +1038,8 @@ void Rasterizer::NoteGodzillaConstants(VAddr address) {
     const auto& control = Regs().viewport_control;
     camera_motion->OnGodzillaConstants(reinterpret_cast<const float*>(address),
                                        control.zscale_enable ? vp.zscale : 1.0f,
-                                       control.zoffset_enable ? vp.zoffset : 0.0f);
+                                       control.zoffset_enable ? vp.zoffset : 0.0f,
+                                       control.yscale_enable && vp.yscale > 0.0f);
 }
 
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,

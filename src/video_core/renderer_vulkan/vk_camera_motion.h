@@ -78,8 +78,9 @@ public:
 
     /// Godzilla's scene constants (336 bytes, row vectors, GL projection): view-projection, view,
     /// projection, inverse view, ..., near and far planes, render size. `z_scale` and `z_offset`
-    /// are the draw's viewport depth transform.
-    void OnGodzillaConstants(const float* data, float z_scale, float z_offset);
+    /// are the draw's viewport depth transform; `y_up`: the viewport puts the top of the view in
+    /// the last row of the image.
+    void OnGodzillaConstants(const float* data, float z_scale, float z_offset, bool y_up);
 
     /// The G-buffer pass (5+ color targets): its depth is the scene depth.
     void OnGBufferPass(VideoCore::ImageId depth);
