@@ -1,0 +1,21 @@
+{
+ "version": "0.27.0",
+ "notes": "Updates itself from now on. New: Check a mod (for mod makers).",
+ "files": {
+  "windows": {
+   "file": "Godzilla_Mod_Hub.zip",
+   "sha256": "5c53ea06564102433b84e774e63b3a9697fae7c7d07c48361053f18560ab39db",
+   "size": 86365
+  },
+  "linux": {
+   "file": "Godzilla_Mod_Hub_Linux.zip",
+   "sha256": "58a1c40f2e4ec20ed5681c8b4c00c24ff796e47c037a7b15caa263287b978127",
+   "size": 168419
+  },
+  "mac": {
+   "file": "Godzilla_Mod_Hub_Mac.zip",
+   "sha256": "e89d0dec9e83ae82667e493a69b8ff2f66b02d7704b79e1d27da2bd19ec20e7d",
+   "size": 104891
+  }
+ }
+}
