@@ -1,21 +1,21 @@
 {
- "version": "0.34.0",
- "notes": "Patch catalog. \"Match my friend\" sets your patches to a friend's for one match: what the catalog has is fetched, the rest is switched off, and \"Restore my setup\" puts everything back.",
+ "version": "0.35.0",
+ "notes": "\"Online set\": one button for the same patches as everyone else online. Patch catalog. \"Match my friend\" and \"Restore my setup\".",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "904318d5a9e7744fb99dabc6569c0dee2cbee07a2a2b1ddc4106ae66c1ecdec1",
-   "size": 115385
+   "sha256": "150270d0ac8b34a176251ac2c0e9a304a4d5299c894aea5d6cb59924b4158b34",
+   "size": 116406
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "9fa8b58da13e83fa07ca11f1fb25f4a052f1afa1381ab6e5539c808cfd242aa8",
-   "size": 197401
+   "sha256": "c248120933facd5cc4d0bd1d150a19d41f4c0cdcfd57cd68bd30d1059149ee89",
+   "size": 198422
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "11cb05b34dbf4403cfd4d81606fd32f69fe41b298d9874eeb0a5b0947b256125",
-   "size": 133750
+   "sha256": "7fac3afd147153f8ab0ce8cb5da20727531eede3e36c58713b1b6a3969722d20",
+   "size": 134771
   }
  }
 }
