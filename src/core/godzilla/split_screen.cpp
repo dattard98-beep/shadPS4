@@ -106,6 +106,7 @@ constexpr u64 LensAspectUsed = 0x560 + 0x40 + 0x29c;
 constexpr u64 StepsDue = 0x330; // from the screen refreshes since the last frame
 constexpr u64 StepsMost = 0x340;
 constexpr u64 StepsHeld = 0x110d0;
+constexpr u64 StepBase = 0x388; // steps in a screen refresh, 1.0; times the speed, the step
 
 // Offsets in the gauges.
 constexpr u64 GaugeOrder = 0x471cc; // fighters: the one it is made for, then the others
@@ -185,6 +186,17 @@ float g_screen = 16.0f / 9.0f; // the shape of the whole picture
 u64 g_second_camera = 0;
 s32 g_second_index = 0;
 s32 g_draw_view = FullScreen;
+// What the frame's flip is told: FullScreen, or the view, with EarlyFlip if the frame is the first
+// of the two of a screen refresh.
+constexpr s32 EarlyFlip = 0x100;
+s32 g_queue_view = FullScreen;
+// Both views at the full rate: the game makes two steps of half the time in a screen refresh, one
+// drawn for each player. GZ_SPLIT_FPS=30 keeps a whole step for each frame (every view at half
+// the rate).
+bool g_double = true;
+bool g_scaled = false; // the game's step is half as long now
+s32 g_owed = 0;        // half steps not yet made
+std::atomic<bool> g_doubling{false};
 s32 g_turn = 0;
 // The pause menu of a battle in two views: one picture, of the player who paused, who alone has
 // the menu.
@@ -249,6 +261,7 @@ std::chrono::steady_clock::time_point g_prompt_time;
 s32 g_flip_view = FullScreen;
 
 std::array<std::atomic<s32>, 16> g_buffer_views{};
+std::array<std::atomic<bool>, 16> g_buffer_early{};
 
 template <typename T>
 T& At(u64 address) {
@@ -385,6 +398,12 @@ bool WillStep(u64 application) {
 PS4_SYSV_ABI void OnUpdate(u64 application) {
     g_active = false;
     g_draw_view = FullScreen;
+    g_queue_view = FullScreen;
+    g_doubling.store(false, std::memory_order_relaxed);
+    if (g_scaled) {
+        Field<float>(application, StepBase) = 1.0f;
+        g_scaled = false;
+    }
     g_pause_view = -1;
     g_menu_pad = 0;
     if (!SecondCameraListed()) {
@@ -411,6 +430,7 @@ PS4_SYSV_ABI void OnUpdate(u64 application) {
             Select(0); // also puts the second camera away again
         }
         SetAspect(first, g_screen);
+        g_owed = 0;
         return;
     }
     // Paused: one picture, that of the player who paused, and the menu listens to that player.
@@ -420,11 +440,32 @@ PS4_SYSV_ABI void OnUpdate(u64 application) {
         Select(g_pause_view ? g_second_index : 0);
         SetAspect(first, g_screen);
         SetAspect(g_second_camera, g_screen);
+        g_owed = 0;
         return; // g_draw_view stays FullScreen: the frame fills the screen
     }
     // The gauges and the map are worked out in a step, for the view it was made for: without one,
     // draw that view again, or they would be shown to the wrong player for a frame.
     ++g_frames;
+    bool early = false;
+    if (g_double) {
+        // The game is about to make as many steps as the screen was refreshed since its last
+        // frame. Twice as many are due, each half as long (the game's own way of slow motion:
+        // the step time and its share of a frame are scaled everywhere), and one or two go into
+        // this frame, so that a refresh has a frame for each view.
+        if (Field<s32>(application, StepsHeld) == 0) {
+            s32& due = Field<s32>(application, StepsDue);
+            const s32 most = std::max(Field<s32>(application, StepsMost), 1);
+            g_owed = std::min(g_owed + 2 * std::clamp(due, 0, most), 2 * most);
+            const s32 take = (g_owed + 1) / 2;
+            g_owed -= take;
+            due = take;
+            // More is due before the next refresh: this frame must not wait for it.
+            early = g_owed > 0;
+        }
+        Field<float>(application, StepBase) = 0.5f;
+        g_scaled = true;
+        g_doubling.store(true, std::memory_order_relaxed);
+    }
     if (WillStep(application)) {
         g_turn ^= 1;
     } else {
@@ -439,6 +480,7 @@ PS4_SYSV_ABI void OnUpdate(u64 application) {
     SetAspect(first, aspect);
     SetAspect(g_second_camera, aspect);
     g_draw_view = turn;
+    g_queue_view = turn | (early ? EarlyFlip : 0);
 }
 
 // Before the game draws: only this frame's camera.
@@ -452,6 +494,7 @@ PS4_SYSV_ABI void OnDraw() {
         (selected != 0 && selected != g_second_index)) {
         g_active = false;
         g_draw_view = FullScreen;
+        g_queue_view = FullScreen;
         if (g_second_camera) {
             Select(selected);
         }
@@ -1231,7 +1274,7 @@ void Emit(SiteId id, Stub& stub) {
         return;
     case EndFrameQueued:
         stub.Put({0xc7, 0x02, 0x17, 0x00, 0x00, 0x00}); // mov dword [rdx], 0x17
-        stub.Put({0x48, 0xb8}).Pointer(&g_draw_view);   // movabs rax, &g_draw_view
+        stub.Put({0x48, 0xb8}).Pointer(&g_queue_view);  // movabs rax, &g_queue_view
         stub.Put({0x8b, 0x00, 0x89, 0x42, 0x08, 0xc3}); // mov eax, [rax]; mov [rdx + 8], eax; ret
         return;
     case EndFrameRun:
@@ -1567,6 +1610,9 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     g_layout = layout;
     g_destruction = destruction;
     g_pause_sites = pause;
+    if (const char* rate = std::getenv("GZ_SPLIT_FPS"); rate && std::string_view{rate} == "30") {
+        g_double = false;
+    }
     g_skins_ready = true;
     *message = fmt::format(
         "split screen: ready with Offline Versus {} (VS MODE - Split Screen{})", versus.name,
@@ -1576,9 +1622,21 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
 
 void OnFlipQueued(u32 buffer) {
     if (buffer < g_buffer_views.size()) {
-        const bool half = g_layout != Layout::Off && (g_flip_view == 0 || g_flip_view == 1);
-        g_buffer_views[buffer].store(half ? g_flip_view : FullScreen, std::memory_order_release);
+        const s32 view = g_flip_view < 0 ? FullScreen : g_flip_view & 0xff;
+        const bool half = g_layout != Layout::Off && (view == 0 || view == 1);
+        g_buffer_early[buffer].store(half && (g_flip_view & EarlyFlip) != 0,
+                                     std::memory_order_release);
+        g_buffer_views[buffer].store(half ? view : FullScreen, std::memory_order_release);
     }
+}
+
+bool EarlyOfBuffer(s32 buffer) {
+    return g_layout != Layout::Off && buffer >= 0 && u32(buffer) < g_buffer_early.size() &&
+           g_buffer_early[buffer].load(std::memory_order_acquire);
+}
+
+bool Doubling() {
+    return g_doubling.load(std::memory_order_relaxed);
 }
 
 s32 ViewOfBuffer(s32 buffer) {

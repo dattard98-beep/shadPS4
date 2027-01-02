@@ -121,4 +121,11 @@ s32 ViewOfBuffer(s32 buffer);
 // The players' views are being shown side by side: every other frame has another camera.
 bool Splitting();
 
+// This display buffer holds the first of the two frames of a screen refresh: its flip is not to
+// wait for the refresh, and it is shown with the second.
+bool EarlyOfBuffer(s32 buffer);
+
+// Two frames are made in a screen refresh, one for each view.
+bool Doubling();
+
 } // namespace Core::Godzilla::SplitScreen

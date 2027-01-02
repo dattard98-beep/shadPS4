@@ -41,6 +41,7 @@ struct Frame {
     vk::Format format{}; ///< minustwo: of `image` (screenshots)
     u64 trace_seq{};     ///< minustwo: MT_PRESENT_TRACE number of the game frame, 0 otherwise
     s32 split_view{-1};  ///< Godzilla split screen: 0 or 1, the half it is for; -1: full screen
+    bool split_early{false}; ///< and: kept for the other half's frame, not shown by itself
 };
 
 enum SchedulerType {
@@ -113,7 +114,7 @@ private:
 
     void SetExpectedGameSize(s32 width, s32 height);
 
-    void HoldSplitFrame(Frame* frame);
+    void HoldSplitFrame(Frame* frame, bool unshown = false);
 
 private:
     float expected_ratio{1920.0 / 1080.0f};

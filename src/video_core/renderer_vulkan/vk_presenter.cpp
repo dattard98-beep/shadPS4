@@ -956,6 +956,16 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         }
     };
 
+    // Godzilla split screen at the full rate: the first frame of a refresh is only kept; the
+    // second one's presentation shows both.
+    if (frame->split_early && frame->split_view >= 0 && !is_reusing_frame) {
+        HoldSplitFrame(frame, true);
+        if (is_game_frame) {
+            DebugState.IncFlipFrameNum();
+        }
+        return;
+    }
+
     // minustwo: a minimized window has no pixels on Windows (0x0) or is hidden/occluded; keep the swapchain
     // and skip presenting until the window is restored.
     if (window.IsMinimized() || window.GetWidth() <= 0 || window.GetHeight() <= 0) {
@@ -1163,7 +1173,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 }
 
 // Takes a frame that was just shown and frees those that are no longer on screen.
-void Presenter::HoldSplitFrame(Frame* frame) {
+void Presenter::HoldSplitFrame(Frame* frame, bool unshown) {
     std::array<Frame*, 3> done{};
     size_t count = 0;
     if (frame->split_view >= 0) {
@@ -1186,8 +1196,11 @@ void Presenter::HoldSplitFrame(Frame* frame) {
     }
     // A held frame was last read by the presentation before this one, the other view's, which its
     // own fence knows nothing about.
-    if (const u64 tick = present_scheduler.CurrentTick(); tick > 2) {
-        present_scheduler.Wait(tick - 2);
+    // An unshown frame comes without a presentation of its own: the last one read the frame it
+    // replaces.
+    const u64 back = unshown ? 1 : 2;
+    if (const u64 tick = present_scheduler.CurrentTick(); tick > back) {
+        present_scheduler.Wait(tick - back);
     }
     std::scoped_lock lock{free_mutex};
     for (size_t i = 0; i < count; ++i) {
@@ -1209,6 +1222,7 @@ Frame* Presenter::GetRenderFrame() {
         free_queue.pop();
     }
     frame->split_view = -1;
+    frame->split_early = false;
 
     const vk::Device device = instance.GetDevice();
     vk::Result result{};

@@ -102,6 +102,7 @@ private:
         s64 flip_arg;
         s32 index;
         bool eop;
+        bool early{false}; ///< Godzilla split screen: flipped as it comes, see EarlyOfBuffer
 
         operator bool() const noexcept {
             return frame != nullptr;

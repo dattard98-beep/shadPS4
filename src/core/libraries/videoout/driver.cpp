@@ -660,7 +660,10 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         const auto& group = port->groups[buffer.group_index];
         frame = presenter->PrepareFrame(group, buffer.address_left);
         frame->split_view = Core::Godzilla::SplitScreen::ViewOfBuffer(index);
+        frame->split_early =
+            frame->split_view >= 0 && Core::Godzilla::SplitScreen::EarlyOfBuffer(index);
     }
+    const bool early = index != -1 && frame->split_early;
 
     {
         std::scoped_lock lock{mutex};
@@ -670,6 +673,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .flip_arg = flip_arg,
             .index = index,
             .eop = is_eop,
+            .early = early,
         });
     }
     request_cv.notify_one();
@@ -748,7 +752,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
         const auto now = std::chrono::steady_clock::now();
-        const bool flip_slot = !frame_limit || now >= next_flip;
+        const bool flip_slot = !frame_limit || now >= next_flip ||
+                               Core::Godzilla::SplitScreen::Doubling();
         if (flip_slot && vblank_status.count % (main_port.flip_rate + 1) == 0) {
             const auto request = receive_request();
             if (request && frame_limit) {
@@ -766,6 +771,15 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 Flip(request);
                 MtWatchdog::Frame();
                 FRAME_END;
+                // Godzilla split screen: the first frame of two came late; the second, if it is
+                // here, belongs to this refresh as well.
+                if (request.early) {
+                    if (const auto second = receive_request()) {
+                        Flip(second);
+                        MtWatchdog::Frame();
+                        FRAME_END;
+                    }
+                }
             }
         }
 
@@ -793,6 +807,29 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             main_port.vblank_cv.notify_all();
         }
 
+        // Godzilla split screen at the full rate: the first of the two frames of a refresh is
+        // flipped as it comes, so that the game goes on to the second, which waits for the tick.
+        if (Core::Godzilla::SplitScreen::Doubling()) {
+            const auto until = tick_deadline - std::chrono::microseconds(300);
+            while (!token.stop_requested()) {
+                Request request{};
+                {
+                    std::unique_lock lk{mutex};
+                    if (!request_cv.wait_until(lk, until, [&] {
+                            return !requests.empty() && requests.front().early;
+                        })) {
+                        break;
+                    }
+                    request = requests.front();
+                    requests.pop();
+                }
+                Flip(request);
+                MtWatchdog::Frame();
+                FRAME_END;
+            }
+            timer.End();
+            continue;
+        }
         if (!immediate_flips || main_port.flip_rate != 0) {
             timer.End();
             continue;
