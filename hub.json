@@ -1,21 +1,21 @@
 {
- "version": "0.36.0",
- "notes": "The Patch catalog tab is gone (online patches come with the \"Online set\" button). No more \"Open the creator's page\" button in the Character and Map catalogs.",
+ "version": "0.36.1",
+ "notes": "\"Show duplicates\" under the list of mods, to remove patches you have twice. The Patch catalog tab is gone (online patches come with \"Online set\").",
  "files": {
   "windows": {
    "file": "Godzilla_Mod_Hub.zip",
-   "sha256": "0782ef4debb55c042b38c389fe913747ef26a033ef4b49cebff730b4a2763600",
-   "size": 116408
+   "sha256": "f83210da1961e2c60d26985bb0e9ca75c998c62b60ad2c1aad873774f32dccd8",
+   "size": 116743
   },
   "linux": {
    "file": "Godzilla_Mod_Hub_Linux.zip",
-   "sha256": "b1c39aa14ca07cabcf47616f6470a12f4f3e2a0b945c6b85ee2bb2c8cfb35561",
-   "size": 198424
+   "sha256": "bf22916fe14a816fb80aef701f7ce2428c9b8988dacabf1ecec2e7b51189e0bd",
+   "size": 198759
   },
   "mac": {
    "file": "Godzilla_Mod_Hub_Mac.zip",
-   "sha256": "4e97d7ee4ffb1246855973b080298fed56f5c120a14af6b3f4f2542c5c0b3808",
-   "size": 134773
+   "sha256": "2a84209f0b97869a614320bd00a36cd0b8f697dc13194b2abadd13c9133c0f38",
+   "size": 135108
   }
  }
 }
