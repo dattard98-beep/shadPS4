@@ -128,6 +128,8 @@ constexpr u32 StartButton = 0x1000; // Offline Versus' "start the match" in the 
 // Offsets in a battle and its phases.
 constexpr u64 BattlePhase = 0x98; // and its step, 16 bits each
 constexpr u32 PhaseLeave = 0xf;
+constexpr u16 PhasePause = 3;
+constexpr u32 PauseButton = 0x100000;
 constexpr u64 KaijuDefeated = 0x63d;
 constexpr u8 DefeatedBit = 0x10;
 constexpr u32 ResultSteps = 300;     // how long the winner is shown
@@ -184,6 +186,13 @@ u64 g_second_camera = 0;
 s32 g_second_index = 0;
 s32 g_draw_view = FullScreen;
 s32 g_turn = 0;
+// The pause menu of a battle in two views: one picture, of the player who paused, who alone has
+// the menu.
+bool g_pause_sites = false; // its hooks are in
+u64 g_battle = 0;           // the battle that asked for its pause button
+s32 g_pauser = 0;           // the controller that paused last
+s32 g_pause_view = -1;      // 0 or 1 while that pause is shown, else -1
+s32 g_menu_pad = 0;         // the controller read where the game asks for the first one
 u32 g_frames = 0; // with two views
 u32 g_frames_still = 0;
 bool g_active = false;
@@ -376,7 +385,10 @@ bool WillStep(u64 application) {
 PS4_SYSV_ABI void OnUpdate(u64 application) {
     g_active = false;
     g_draw_view = FullScreen;
+    g_pause_view = -1;
+    g_menu_pad = 0;
     if (!SecondCameraListed()) {
+        g_battle = 0; // it went with its cameras
         return;
     }
     const u64 first = At<u64>(BattleCamera);
@@ -400,6 +412,15 @@ PS4_SYSV_ABI void OnUpdate(u64 application) {
         }
         SetAspect(first, g_screen);
         return;
+    }
+    // Paused: one picture, that of the player who paused, and the menu listens to that player.
+    if (g_pause_sites && g_battle && Field<u16>(g_battle, BattlePhase) == PhasePause) {
+        g_pause_view = g_pauser == 1 ? 1 : 0;
+        g_menu_pad = g_pause_view;
+        Select(g_pause_view ? g_second_index : 0);
+        SetAspect(first, g_screen);
+        SetAspect(g_second_camera, g_screen);
+        return; // g_draw_view stays FullScreen: the frame fills the screen
     }
     // The gauges and the map are worked out in a step, for the view it was made for: without one,
     // draw that view again, or they would be shown to the wrong player for a frame.
@@ -436,13 +457,30 @@ PS4_SYSV_ABI void OnDraw() {
         }
         return;
     }
-    Select(g_draw_view ? g_second_index : 0);
+    Select((g_pause_view >= 0 ? g_pause_view : g_draw_view) ? g_second_index : 0);
+}
+
+// In place of the battle's "buttons of the first controller just pressed", where it looks for the
+// pause button: in two views the second player's counts as well. Remembers who it was.
+PS4_SYSV_ABI u32 OnPauseButton(u64 battle) {
+    g_battle = battle;
+    u32 pressed = At<u32>(Pads + PadPressed);
+    if ((pressed & PauseButton) != 0) {
+        g_pauser = 0;
+    } else if (g_active && At<s32>(Pad2Handle) >= 0 &&
+               (At<u32>(Pads + PadBytes + PadPressed) & PauseButton) != 0) {
+        g_pauser = 1;
+        pressed |= PauseButton;
+    }
+    return pressed;
 }
 
 // In place of the battle's "select camera 0", after it has listed its own cameras.
 PS4_SYSV_ABI void OnBattleStart() {
     Select(0);
     g_second_camera = 0;
+    g_battle = 0;
+    g_pauser = 0;
     g_run = {};
     if (SoloMatch()) {
         g_run.on = true;
@@ -834,7 +872,7 @@ PS4_SYSV_ABI void OnNamed() {
 // A half of the screen is half as wide as the picture the gauges are made for. All that a battle
 // between two shows is in the left half of that picture: show that half, not all of it squeezed.
 bool GaugesAreHalved() {
-    return g_active && g_layout == Layout::Fill;
+    return g_active && g_pause_view < 0 && g_layout == Layout::Fill;
 }
 
 // In place of the gauges' "set the camera". `camera` begins with its matrices, which are for row
@@ -888,7 +926,7 @@ PS4_SYSV_ABI void OnMarkers(u64 gauges) {
 
 // In place of the gauges' "update the map": it has the first fighter in its middle.
 PS4_SYSV_ABI void OnMap(u64 gauges) {
-    const bool second = g_active && g_draw_view == 1;
+    const bool second = g_active && (g_pause_view >= 0 ? g_pause_view : g_draw_view) == 1;
     auto* const order = &Field<u32>(gauges, GaugeOrder);
     const std::array<u32, 2> stock{order[0], order[1]};
     if (second && stock[0] == 0 && stock[1] == 1) {
@@ -1082,9 +1120,17 @@ enum SiteId : u32 {
     Rules,
     Destroyed1,
     Destroyed2,
+    // The pause of two views. If another patch has these, only it is left out.
+    PauseAsked,
+    PadPressedNow,
+    PadHeldNow,
+    PadRepeated,
+    PadStickX,
+    PadStickY,
     SiteCount,
 };
 constexpr u32 FirstDestructionSite = SpawnRival;
+constexpr u32 FirstPauseSite = PauseAsked;
 
 // clang-format off
 constexpr std::array<Site, SiteCount> Sites{{
@@ -1126,6 +1172,13 @@ constexpr std::array<Site, SiteCount> Sites{{
     {0x5436d1, 5, true,  {0xe8, 0xea, 0x16, 0xff, 0xff}, 5},
     {0x592fd5, 5, false, {0xe9, 0x86, 0x04, 0xfe, 0xff}, 5},
     {0x593648, 5, false, {0xe9, 0x13, 0xfe, 0xfd, 0xff}, 5},
+    {0x54391d, 5, true,  {0xe8, 0xee, 0x83, 0x02, 0x00}, 5},
+    // The game's "what does controller edi say": movsxd rax, edi; imul rax (rcx), rax, 0x270.
+    {0x56bd10, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc0, 0x70, 0x02, 0x00, 0x00}, 10},
+    {0x56bd30, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc8, 0x70, 0x02, 0x00, 0x00}, 10},
+    {0x56bd60, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc8, 0x70, 0x02, 0x00, 0x00}, 10},
+    {0x56bd90, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc0, 0x70, 0x02, 0x00, 0x00}, 10},
+    {0x56bdb0, 10, false, {0x48, 0x63, 0xc7, 0x48, 0x69, 0xc0, 0x70, 0x02, 0x00, 0x00}, 10},
 }};
 // clang-format on
 
@@ -1248,6 +1301,25 @@ void Emit(SiteId id, Stub& stub) {
     case Destroyed1:
     case Destroyed2:
         return HostOnly(stub, reinterpret_cast<const void*>(&OnDestroyed));
+    case PauseAsked:
+        stub.Put({0x48, 0x89, 0xdf}); // mov rdi, rbx: the battle
+        return HostOnly(stub, reinterpret_cast<const void*>(&OnPauseButton));
+    case PadPressedNow:
+    case PadHeldNow:
+    case PadRepeated:
+    case PadStickX:
+    case PadStickY: {
+        // Asked for the first controller: the one that has the menu. Then what was here.
+        const auto& site = Sites[id];
+        stub.Put({0x85, 0xff, 0x75, 0x0c});            // test edi, edi; jne +12
+        stub.Put({0x48, 0xb8}).Pointer(&g_menu_pad);   // movabs rax, &g_menu_pad
+        stub.Put({0x8b, 0x38});                        // mov edi, [rax]
+        for (u32 i = 0; i < site.expected_size; ++i) {
+            stub.Put({site.expected[i]});
+        }
+        stub.Jump(site.address + site.expected_size);
+        return;
+    }
     case LastRow:
     case RowCount:
     case RowHelp:
@@ -1430,11 +1502,16 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         return false;
     }
     bool destruction = true;
+    bool pause = true;
     for (u32 i = 0; i < SiteCount; ++i) {
         const auto& site = Sites[i];
         const u64 at = site.address - LinkBase;
         if (at + site.expected_size > size ||
             std::memcmp(code + at, site.expected.data(), site.expected_size) != 0) {
+            if (i >= FirstPauseSite) {
+                pause = false;
+                continue;
+            }
             if (i >= FirstDestructionSite) {
                 destruction = false;
                 continue;
@@ -1455,9 +1532,14 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     if (const float screen = Aspect::ScreenAspect(); screen > 0.0f) {
         g_screen = screen;
     }
-    const u32 sites = destruction ? u32(SiteCount) : FirstDestructionSite;
+    const auto used = [&](u32 i) {
+        return i >= FirstPauseSite ? pause : i >= FirstDestructionSite ? destruction : true;
+    };
     std::array<std::array<u8, 10>, SiteCount> replacements{};
-    for (u32 i = 0; i < sites; ++i) {
+    for (u32 i = 0; i < SiteCount; ++i) {
+        if (!used(i)) {
+            continue;
+        }
         const auto& site = Sites[i];
         Stub stub{stubs + i * StubBytes};
         Emit(static_cast<SiteId>(i), stub);
@@ -1472,8 +1554,11 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
         replacements[i][0] = site.call ? 0xe8 : 0xe9;
         std::memcpy(&replacements[i][1], &rel32, 4);
     }
-    for (u32 i = 0; i < sites; ++i) {
-        std::memcpy(code + (Sites[i].address - LinkBase), replacements[i].data(), Sites[i].bytes);
+    for (u32 i = 0; i < SiteCount; ++i) {
+        if (used(i)) {
+            std::memcpy(code + (Sites[i].address - LinkBase), replacements[i].data(),
+                        Sites[i].bytes);
+        }
     }
     const u8 last_row = destruction ? DestructionRow : SplitRow;
     code[Sites[LastRow].address - LinkBase + 1] = last_row;
@@ -1481,6 +1566,7 @@ bool Apply(u8* code, u64 size, const ExactMath::Allocator& allocate, std::string
     code[Sites[RowHelp].address - LinkBase + 3] = 0x72; // jne -> jb
     g_layout = layout;
     g_destruction = destruction;
+    g_pause_sites = pause;
     g_skins_ready = true;
     *message = fmt::format(
         "split screen: ready with Offline Versus {} (VS MODE - Split Screen{})", versus.name,
